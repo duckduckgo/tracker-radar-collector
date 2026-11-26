@@ -1,10 +1,15 @@
 const assert = require('assert');
 const {
+    BUTTON_LLM_MODEL,
+    DECISION_THRESHOLD,
     FRAME_LLM_MODEL,
     FRAME_LLM_PROMPT,
+    FRAME_LLM_QUESTION,
     POPUP_LLM_MODEL,
     POPUP_LLM_PROMPT,
+    POPUP_LLM_QUESTION,
     checkHeuristicPatterns,
+    classifyButtonTextLLM,
     classifyButtonTextRegex,
     classifyButtons,
     classifyFrameTextLLM,
@@ -58,98 +63,139 @@ describe('detection', () => {
 
     describe('LLM classifiers', () => {
         /**
-         * @param {boolean | Error} result
+         * A stand-in OpenAI client whose `decisions.create` answers every question: predicates with `probability`,
+         * choices with `choice` (or their first option), or a refusal.
+         * @param {number | Error | 'refusal'} probability
+         * @param {string} [choice]
          */
-        function fakeOpenAI(result) {
+        function fakeOpenAI(probability, choice) {
             /** @type {any[]} */
             const requests = [];
             const openai = {
-                beta: {
-                    chat: {
-                        completions: {
-                            /** @param {any} request */
-                            parse: async (request) => {
-                                requests.push(request);
-                                if (result instanceof Error) {
-                                    throw result;
-                                }
-                                return { choices: [{ message: { parsed: { isCookieConsentNotice: result } } }] };
-                            },
-                        },
+                decisions: {
+                    /** @param {any} body */
+                    create: async (body) => {
+                        requests.push(body);
+                        if (probability instanceof Error) {
+                            throw probability;
+                        }
+                        const answers = body.questions.map((/** @type {any} */ q) => {
+                            if (probability === 'refusal') {
+                                return { type: 'refusal', name: q.name };
+                            }
+                            if (q.type === 'predicate') {
+                                return { type: 'predicate', name: q.name, probability };
+                            }
+                            const value = choice ?? q.choices[0].value;
+                            return {
+                                type: 'choice',
+                                name: q.name,
+                                choice: value,
+                                confidence: 0.9,
+                                probabilities: [{ value, probability: 0.9 }],
+                            };
+                        });
+                        return { model: body.model, answers, usage: { input_tokens: 10, output_tokens: 0 } };
                     },
                 },
             };
             return { openai: /** @type {any} */ (openai), requests };
         }
 
-        it('uses the production model and prompt by default', async () => {
-            const popup = fakeOpenAI(true);
+        it('uses the production model, prompt and question by default', async () => {
+            const popup = fakeOpenAI(0.9);
             assert.strictEqual(await classifyPopupTextLLM(popup.openai, 'popup text'), true);
             assert.strictEqual(await classifyPopupTextLLM(popup.openai, '  popup text \n'), true);
-            assert.strictEqual(popup.requests[1].messages[1].content, 'popup text');
-            assert.strictEqual(popup.requests[0].model, POPUP_LLM_MODEL);
-            assert.strictEqual(POPUP_LLM_MODEL, 'gpt-4o-mini');
-            assert.strictEqual(popup.requests[0].messages[0].content, POPUP_LLM_PROMPT);
-            assert.strictEqual(popup.requests[0].temperature, 0);
+            assert.strictEqual(popup.requests.length, 2);
+            const [request] = popup.requests;
+            assert.strictEqual(request.model, POPUP_LLM_MODEL);
+            assert.strictEqual(POPUP_LLM_MODEL, 'gpt-6-luna');
+            assert.deepStrictEqual(request.input[0], {
+                role: 'developer',
+                content: [{ type: 'input_text', text: POPUP_LLM_PROMPT, prompt_cache_breakpoint: { mode: 'explicit' } }],
+            });
+            assert.deepStrictEqual(request.input[1], { role: 'user', content: 'popup text' });
+            assert.strictEqual(popup.requests[1].input[1].content, 'popup text');
+            assert.deepStrictEqual(request.questions, [
+                { type: 'predicate', name: 'isCookieConsentNotice', instructions: POPUP_LLM_QUESTION },
+            ]);
+            assert.strictEqual(request.prompt_cache_key, 'cpm-popup');
+            assert.strictEqual('temperature' in request, false);
 
-            const frame = fakeOpenAI(false);
+            const frame = fakeOpenAI(0.1);
             assert.strictEqual(await classifyFrameTextLLM(frame.openai, 'frame text'), false);
             assert.strictEqual(frame.requests[0].model, FRAME_LLM_MODEL);
-            assert.strictEqual(FRAME_LLM_MODEL, 'gpt-5.4-nano-2026-03-17');
-            assert.strictEqual(frame.requests[0].messages[0].content, FRAME_LLM_PROMPT);
-            assert.strictEqual(frame.requests[0].messages[1].content, 'frame text');
-            assert.strictEqual(frame.requests[0].temperature, 0);
+            assert.strictEqual(FRAME_LLM_MODEL, 'gpt-6-luna');
+            assert.strictEqual(frame.requests[0].input[0].content[0].text, FRAME_LLM_PROMPT);
+            assert.strictEqual(frame.requests[0].input[1].content, 'frame text');
+            assert.strictEqual(frame.requests[0].questions[0].instructions, FRAME_LLM_QUESTION);
+            assert.strictEqual(frame.requests[0].prompt_cache_key, 'cpm-frame');
+        });
+
+        it('turns the probability into a boolean at the threshold', async () => {
+            assert.strictEqual(DECISION_THRESHOLD, 0.5);
+            assert.strictEqual(await classifyPopupTextLLM(fakeOpenAI(0.5).openai, 'text'), true);
+            assert.strictEqual(await classifyPopupTextLLM(fakeOpenAI(0.49).openai, 'text'), false);
+            assert.strictEqual(await classifyPopupTextLLM(fakeOpenAI(0.3).openai, 'text', { threshold: 0.2 }), true);
         });
 
         it('sends long frame texts as an excerpt by default', async () => {
-            const { openai, requests } = fakeOpenAI(true);
+            const { openai, requests } = fakeOpenAI(0.9);
             const text = `${'menu '.repeat(2000)} Wij en onze partners gebruiken cookies. Alles accepteren ${'article '.repeat(2000)}`;
             await classifyFrameTextLLM(openai, text);
             await classifyFrameTextLLM(openai, 'short page');
             await classifyFrameTextLLM(openai, text, { excerpt: 0 });
-            const sent = requests[0].messages[1].content;
+            const sent = requests[0].input[1].content;
             assert.ok(sent.length <= 4600, `excerpt length ${sent.length}`);
             assert.ok(sent.includes('Wij en onze partners gebruiken cookies'));
             assert.ok(sent.includes('[...]'));
-            assert.strictEqual(requests[1].messages[1].content, 'short page');
-            assert.strictEqual(requests[2].messages[1].content, text);
+            assert.strictEqual(requests[1].input[1].content, 'short page');
+            assert.strictEqual(requests[2].input[1].content, text);
             assert.strictEqual(frameExcerpt('short page'), 'short page');
         });
 
-        it('asks for a category with withCategory and reports the parsed answer', async () => {
-            const { openai, requests } = fakeOpenAI(true);
+        it('asks for a category with withCategory and reports the answer', async () => {
+            const { openai, requests } = fakeOpenAI(0.8, 'age_gate');
             /** @type {any[]} */
             const results = [];
             assert.strictEqual(await classifyFrameTextLLM(openai, 'text', { withCategory: true, onResult: (r) => results.push(r) }), true);
-            assert.strictEqual(requests[0].response_format.json_schema.name, 'CookieConsentNoticeCategory');
-            assert.deepStrictEqual(Object.keys(requests[0].response_format.json_schema.schema.properties), [
-                'category',
-                'isCookieConsentNotice',
-            ]);
-            assert.ok(requests[0].response_format.json_schema.schema.properties.category.enum.includes('age_gate'));
-            assert.deepStrictEqual(results, [{ isCookieConsentNotice: true }]);
+            assert.deepStrictEqual(
+                requests[0].questions.map((/** @type {any} */ q) => [q.type, q.name]),
+                [
+                    ['predicate', 'isCookieConsentNotice'],
+                    ['choice', 'category'],
+                ],
+            );
+            assert.ok(requests[0].questions[1].choices.some((/** @type {any} */ c) => c.value === 'age_gate'));
+            assert.deepStrictEqual(results, [{ isCookieConsentNotice: true, probability: 0.8, category: 'age_gate' }]);
             await classifyPopupTextLLM(openai, 'text');
-            assert.strictEqual(requests[1].response_format.json_schema.name, 'CookieConsentNoticeClassification');
+            assert.strictEqual(requests[1].questions.length, 1);
+        });
+
+        it('reports a refusal as false', async () => {
+            /** @type {any[]} */
+            const results = [];
+            const { openai } = fakeOpenAI('refusal');
+            assert.strictEqual(await classifyPopupTextLLM(openai, 'text', { withCategory: true, onResult: (r) => results.push(r) }), false);
+            assert.deepStrictEqual(results, [{ isCookieConsentNotice: false, probability: null }]);
         });
 
         it('appends the popup button texts when given', async () => {
-            const { openai, requests } = fakeOpenAI(true);
+            const { openai, requests } = fakeOpenAI(0.9);
             await classifyPopupTextLLM(openai, ' We use cookies. ', {
                 buttons: [{ text: 'Accept\n all' }, { text: 'Accept all' }, { text: ' ' }, { text: 'Reject' }],
-                temperature: 0,
             });
-            assert.strictEqual(requests[0].messages[1].content, 'We use cookies.\n\nButtons: [Accept all] [Reject]');
-            assert.strictEqual(requests[0].temperature, 0);
+            assert.strictEqual(requests[0].input[1].content, 'We use cookies.\n\nButtons: [Accept all] [Reject]');
             assert.strictEqual('buttons' in requests[0], false);
             assert.strictEqual(popupLLMInput('text', []), 'text');
         });
 
-        it('accepts model, prompt and temperature overrides', async () => {
-            const { openai, requests } = fakeOpenAI(true);
-            await classifyFrameTextLLM(openai, 'text', { model: 'other-model', systemPrompt: 'prompt', temperature: 0.5 });
+        it('accepts model, prompt and question overrides', async () => {
+            const { openai, requests } = fakeOpenAI(0.9);
+            await classifyFrameTextLLM(openai, 'text', { model: 'other-model', systemPrompt: 'prompt', question: 'question?' });
             assert.strictEqual(requests[0].model, 'other-model');
-            assert.strictEqual(requests[0].messages[0].content, 'prompt');
-            assert.strictEqual(requests[0].temperature, 0.5);
+            assert.strictEqual(requests[0].input[0].content[0].text, 'prompt');
+            assert.strictEqual(requests[0].questions[0].instructions, 'question?');
         });
 
         it('returns false on API errors unless throwOnError is set', async () => {
@@ -162,6 +208,21 @@ describe('detection', () => {
                 console.error = consoleError;
             }
             await assert.rejects(classifyPopupTextLLM(openai, 'text', { throwOnError: true }), /rate limited/);
+        });
+
+        it('classifies button texts with a choice question and caches them', async () => {
+            const { openai, requests } = fakeOpenAI(0.9, 'reject');
+            assert.strictEqual(await classifyButtonTextLLM(openai, 'Nur notwendige'), 'reject');
+            assert.strictEqual(await classifyButtonTextLLM(openai, '  nur NOTWENDIGE '), 'reject');
+            assert.strictEqual(requests.length, 1);
+            assert.strictEqual(requests[0].model, BUTTON_LLM_MODEL);
+            assert.deepStrictEqual(requests[0].input[1], { role: 'user', content: '"nur notwendige"' });
+            assert.deepStrictEqual(
+                requests[0].questions[0].choices.map((/** @type {any} */ c) => c.value),
+                ['settings', 'accept', 'reject', 'acknowledge', 'other'],
+            );
+            const refused = fakeOpenAI('refusal');
+            assert.strictEqual(await classifyButtonTextLLM(refused.openai, 'Something else'), 'other');
         });
     });
 });

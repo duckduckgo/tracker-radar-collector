@@ -51,7 +51,7 @@
     "commander": "^13.1.0",
     "csv-parse": "^6.2.1",
     "csv-stringify": "^6.7.0",
-    "openai": "^4.103.0",
+    "openai": "7.60.0",
     "progress": "^2.0.3",
     "puppeteer": "^24.7.1",
     "selenium-webdriver": "^4.31.0",

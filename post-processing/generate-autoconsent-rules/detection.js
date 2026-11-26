@@ -1,5 +1,3 @@
-const { zodResponseFormat } = require('openai/helpers/zod');
-const { z } = require('zod');
 const {
     checkHeuristicPatterns: matchHeuristicPatterns,
     classifyButtonTextRegex,
@@ -109,17 +107,28 @@ Examples of NON-cookie popup text:
 - "function rn(){return"EU"===tn()}var on={};return{require:o,getLookUpTable:c,getListOfCookiesForDeletion:a,getGDPRFlag:g,getGDPRConsent:f,getGDPRConsentString:l,isCouplingMode:s"
     `;
 
-const POPUP_LLM_MODEL = 'gpt-4o-mini';
-const FRAME_LLM_MODEL = 'gpt-5.4-nano-2026-03-17';
-// temperature 0 makes repeated classifications of the same text more consistent
-const LLM_TEMPERATURE = 0;
+/**
+ * The classifiers use OpenAI's Decisions API (POST /v1/decisions): it answers predicate and choice questions about the
+ * input with probabilities instead of generating text, and doesn't charge output tokens.
+ * https://developers.openai.com/api/docs/guides/decisions
+ */
+const LLM_API = 'decisions';
+// gpt-6-luna is the only model the Decisions API supports
+const POPUP_LLM_MODEL = 'gpt-6-luna';
+const FRAME_LLM_MODEL = 'gpt-6-luna';
+const BUTTON_LLM_MODEL = 'gpt-6-luna';
+// a predicate answer is a probability; at or above this the classifiers report true ("more likely than not", as the
+// earlier boolean answers were)
+const DECISION_THRESHOLD = 0.5;
 // frame texts longer than this go to the frame LLM as an excerpt (frameExcerpt), which keeps consent notices and drops
 // the rest of a long page
 const FRAME_LLM_EXCERPT = DEFAULT_MAX_CHARS;
 
-const CookieConsentNoticeClassification = z.object({
-    isCookieConsentNotice: z.boolean(),
-});
+// the questions asked about the input; the system prompt (sent as a developer message) defines the terms
+const POPUP_LLM_QUESTION = 'Is this element a cookie or tracking consent notice, as defined in the developer message?';
+const FRAME_LLM_QUESTION = 'Does this page contain a cookie popup, as defined in the developer message?';
+const CATEGORY_QUESTION =
+    'What kind of element is this? For a whole page, name the most consent-like thing showing on it (no_notice if there is none).';
 
 /**
  * Element categories for `withCategory`: what kind of element (or, for a page, the most consent-like thing showing) the
@@ -145,54 +154,109 @@ const CONSENT_CATEGORIES = {
     ],
 };
 
-// the category comes first, so the model names the element before it decides
-const CookieConsentNoticeCategory = z.object({
-    category: z.enum(/** @type {[string, ...string[]]} */ ([...CONSENT_CATEGORIES.notice, ...CONSENT_CATEGORIES.other])),
-    isCookieConsentNotice: z.boolean(),
-});
+/**
+ * @typedef {import('openai').OpenAI.Decision} Decision
+ * @typedef {Decision['answers'][number]} DecisionAnswer
+ * @typedef {import('openai').OpenAI.DecisionCreateParams['questions'][number]} DecisionQuestion
+ */
+
+/**
+ * One Decisions API call. The system prompt goes first as a developer message with a cache breakpoint at its end, so
+ * calls that share it can reuse it from the prompt cache (once it is at least 1,024 tokens); the varying text follows.
+ * @param {import('openai').OpenAI} openai
+ * @param {{model: string, systemPrompt: string, text: string, questions: DecisionQuestion[], cacheKey: string}} request
+ * @returns {Promise<Decision>}
+ */
+function decide(openai, { model, systemPrompt, text, questions, cacheKey }) {
+    return openai.decisions.create({
+        model,
+        input: [
+            {
+                role: 'developer',
+                content: [{ type: 'input_text', text: systemPrompt, prompt_cache_breakpoint: { mode: 'explicit' } }],
+            },
+            { role: 'user', content: text },
+        ],
+        questions,
+        prompt_cache_key: cacheKey,
+    });
+}
+
+/**
+ * The answer to the question with this name. A refusal comes back as null; a missing answer is an error.
+ * @template {DecisionAnswer['type']} T
+ * @param {Decision} decision
+ * @param {string} name
+ * @param {T} type
+ * @returns {Extract<DecisionAnswer, {type: T}> | null}
+ */
+function answerTo(decision, name, type) {
+    const answer = decision.answers?.find((a) => a.name === name);
+    if (!answer) {
+        throw new Error(`Decisions API returned no answer to ${name}`);
+    }
+    if (answer.type === 'refusal') {
+        return null;
+    }
+    if (answer.type !== type) {
+        throw new Error(`Decisions API answered ${name} with a ${answer.type}, not a ${type}`);
+    }
+    return /** @type {Extract<DecisionAnswer, {type: T}>} */ (answer);
+}
+
+/**
+ * @typedef {Object} LLMResult
+ * @property {boolean} isCookieConsentNotice
+ * @property {number | null} probability the predicate's probability, null if the model refused (reported as false)
+ * @property {string} [category] with `withCategory`: the most likely CONSENT_CATEGORIES category
+ */
 
 /**
  * @typedef {Object} LLMClassifierOptions
- * @property {string} [model] OpenAI model name
- * @property {string} [systemPrompt]
- * @property {number} [temperature] defaults to LLM_TEMPERATURE in the classifiers; omitted from the request when undefined (API default)
+ * @property {string} [model] OpenAI model name (the Decisions API supports gpt-6-luna only)
+ * @property {string} [systemPrompt] sent as the developer message
+ * @property {string} [question] the predicate question's instructions
+ * @property {number} [threshold] probability at or above which the answer is true, DECISION_THRESHOLD by default
  * @property {boolean} [throwOnError] rethrow API errors instead of returning false
- * @property {boolean} [withCategory] ask the model for a CONSENT_CATEGORIES category before the answer
- * @property {(result: {isCookieConsentNotice: boolean, category?: string}) => void} [onResult] receives the parsed answer
+ * @property {boolean} [withCategory] also ask for a CONSENT_CATEGORIES category
+ * @property {(result: LLMResult) => void} [onResult] receives the answer
  */
 
 /**
  * @param {import('openai').OpenAI} openai
  * @param {string} text
- * @param {Required<Pick<LLMClassifierOptions, 'model' | 'systemPrompt'>> & LLMClassifierOptions} options
+ * @param {Required<Pick<LLMClassifierOptions, 'model' | 'systemPrompt' | 'question'>> & LLMClassifierOptions & {cacheKey: string}} options
  * @returns {Promise<boolean>}
  */
-async function checkLLM(openai, text, { model, systemPrompt, temperature, throwOnError = false, withCategory = false, onResult }) {
+async function checkLLM(
+    openai,
+    text,
+    { model, systemPrompt, question, cacheKey, threshold = DECISION_THRESHOLD, throwOnError = false, withCategory = false, onResult },
+) {
     try {
-        const completion = await openai.beta.chat.completions.parse({
-            model,
-            ...(temperature === undefined ? {} : { temperature }),
-            messages: [
-                {
-                    role: 'system',
-                    content: systemPrompt,
-                },
-                {
-                    role: 'user',
-                    content: text,
-                },
-            ],
-
-            response_format: withCategory
-                ? zodResponseFormat(CookieConsentNoticeCategory, 'CookieConsentNoticeCategory')
-                : zodResponseFormat(CookieConsentNoticeClassification, 'CookieConsentNoticeClassification'),
-        });
-
-        const result = completion.choices[0].message.parsed;
-        if (result) {
-            onResult?.(/** @type {{isCookieConsentNotice: boolean, category?: string}} */ (result));
+        /** @type {DecisionQuestion[]} */
+        const questions = [{ type: 'predicate', name: 'isCookieConsentNotice', instructions: question }];
+        if (withCategory) {
+            questions.push({
+                type: 'choice',
+                name: 'category',
+                instructions: CATEGORY_QUESTION,
+                choices: [...CONSENT_CATEGORIES.notice, ...CONSENT_CATEGORIES.other].map((value) => ({ value })),
+            });
         }
-        return result?.isCookieConsentNotice ?? false;
+        const decision = await decide(openai, { model, systemPrompt, text, questions, cacheKey });
+        const probability = answerTo(decision, 'isCookieConsentNotice', 'predicate')?.probability ?? null;
+        /** @type {LLMResult} */
+        const result = { isCookieConsentNotice: probability !== null && probability >= threshold, probability };
+        if (withCategory) {
+            const category = answerTo(decision, 'category', 'choice')?.choice;
+            // the choices are strings, so the answer is one
+            if (typeof category === 'string') {
+                result.category = category;
+            }
+        }
+        onResult?.(result);
+        return result.isCookieConsentNotice;
     } catch (error) {
         if (throwOnError) {
             throw error;
@@ -233,7 +297,8 @@ function classifyPopupTextLLM(openai, text, options = {}) {
     return checkLLM(openai, popupLLMInput(text, buttons), {
         model: POPUP_LLM_MODEL,
         systemPrompt: POPUP_LLM_PROMPT,
-        temperature: LLM_TEMPERATURE,
+        question: POPUP_LLM_QUESTION,
+        cacheKey: 'cpm-popup',
         ...llmOptions,
     });
 }
@@ -249,15 +314,20 @@ function classifyPopupTextLLM(openai, text, options = {}) {
 function classifyFrameTextLLM(openai, text, options = {}) {
     const { excerpt = FRAME_LLM_EXCERPT, ...llmOptions } = options;
     const input = excerpt ? frameExcerpt(text, excerpt) : text;
-    return checkLLM(openai, input, { model: FRAME_LLM_MODEL, systemPrompt: FRAME_LLM_PROMPT, temperature: LLM_TEMPERATURE, ...llmOptions });
+    return checkLLM(openai, input, {
+        model: FRAME_LLM_MODEL,
+        systemPrompt: FRAME_LLM_PROMPT,
+        question: FRAME_LLM_QUESTION,
+        cacheKey: 'cpm-frame',
+        ...llmOptions,
+    });
 }
 
 /** @type {Map<string, ButtonClassification>} */
 const buttonClassificationCache = new Map();
 
-const ButtonTextClassificationSchema = z.object({
-    classification: z.enum(['settings', 'accept', 'reject', 'acknowledge', 'other']),
-});
+/** @type {ButtonClassification[]} */
+const BUTTON_CATEGORIES = ['settings', 'accept', 'reject', 'acknowledge', 'other'];
 
 /**
  * @param {import('openai').OpenAI} openai
@@ -317,7 +387,6 @@ Rules:
 - If a button could fit multiple categories, prefer in this order:
   reject > accept > settings > acknowledge > other.
 - The button text may be in any language — apply the same rules regardless.
-- Respond with exactly one word: the category label. No explanation, no punctuation.
 - Short affirmatives that imply agreement ("yes", "yeah") → accept, not acknowledge.
   "acknowledge" is for neutral dismissals that make no reference to agreement.
 - If the button text contains a qualifier that makes it clearly unrelated to cookies
@@ -334,16 +403,23 @@ Examples:
     `;
 
     try {
-        const completion = await openai.beta.chat.completions.parse({
-            model: 'gpt-4o-mini',
-            messages: [
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: `"${cleaned}"` },
+        const decision = await decide(openai, {
+            model: BUTTON_LLM_MODEL,
+            systemPrompt,
+            text: `"${cleaned}"`,
+            questions: [
+                {
+                    type: 'choice',
+                    name: 'classification',
+                    instructions: 'Which category does this button belong to, following the rules in the developer message?',
+                    choices: BUTTON_CATEGORIES.map((value) => ({ value })),
+                },
             ],
-            response_format: zodResponseFormat(ButtonTextClassificationSchema, 'ButtonTextClassification'),
+            cacheKey: 'cpm-button',
         });
 
-        const classification = completion.choices[0].message.parsed?.classification ?? 'other';
+        const choice = answerTo(decision, 'classification', 'choice')?.choice;
+        const classification = BUTTON_CATEGORIES.find((c) => c === choice) ?? 'other';
         buttonClassificationCache.set(cleaned, classification);
         return classification;
     } catch (error) {
@@ -429,13 +505,17 @@ async function classifyPopup(popup, openai) {
  */
 
 module.exports = {
+    BUTTON_LLM_MODEL,
     CONSENT_CATEGORIES,
+    DECISION_THRESHOLD,
     FRAME_LLM_EXCERPT,
     FRAME_LLM_MODEL,
     FRAME_LLM_PROMPT,
-    LLM_TEMPERATURE,
+    FRAME_LLM_QUESTION,
+    LLM_API,
     POPUP_LLM_MODEL,
     POPUP_LLM_PROMPT,
+    POPUP_LLM_QUESTION,
     classifyButtons,
     classifyPopup,
     classifyFrameTextLLM,
