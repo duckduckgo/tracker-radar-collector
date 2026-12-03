@@ -2,6 +2,10 @@ const { zodResponseFormat } = require('openai/helpers/zod');
 const { z } = require('zod');
 const fs = require('fs');
 
+// reasoning is turned off, as for the classifiers in detection.js
+const VERIFICATION_LLM_MODEL = 'gpt-6-luna';
+const VERIFICATION_LLM_REASONING_EFFORT = 'none';
+
 /**
  * Run LLM to detect potential false positives and false negatives in button detection.
  * @param {{
@@ -39,7 +43,9 @@ async function verifyButtonTexts({ openai, rejectButtonTextsFile, otherButtonTex
 
     try {
         const completionFalsePositive = await openai.beta.chat.completions.parse({
-            model: 'gpt-5.4-nano-2026-03-17',
+            model: VERIFICATION_LLM_MODEL,
+            // the installed SDK's types predate 'none', so pass the value through untyped
+            reasoning_effort: /** @type {any} */ (VERIFICATION_LLM_REASONING_EFFORT),
             messages: [
                 { role: 'system', content: systemPromptFalsePositive },
                 {
@@ -59,7 +65,9 @@ async function verifyButtonTexts({ openai, rejectButtonTextsFile, otherButtonTex
 
     try {
         const completionFalseNegative = await openai.beta.chat.completions.parse({
-            model: 'gpt-5.4-nano-2026-03-17',
+            model: VERIFICATION_LLM_MODEL,
+            // the installed SDK's types predate 'none', so pass the value through untyped
+            reasoning_effort: /** @type {any} */ (VERIFICATION_LLM_REASONING_EFFORT),
             messages: [
                 { role: 'system', content: systemPromptFalseNegative },
                 {
@@ -80,5 +88,7 @@ async function verifyButtonTexts({ openai, rejectButtonTextsFile, otherButtonTex
 }
 
 module.exports = {
+    VERIFICATION_LLM_MODEL,
+    VERIFICATION_LLM_REASONING_EFFORT,
     verifyButtonTexts,
 };

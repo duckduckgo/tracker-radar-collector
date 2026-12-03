@@ -1,4 +1,7 @@
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const {
     FRAME_LLM_MODEL,
     FRAME_LLM_PROMPT,
@@ -17,6 +20,7 @@ const {
     isRejectButton,
     shouldClassifyFrame,
 } = require('../../post-processing/generate-autoconsent-rules/detection');
+const { verifyButtonTexts } = require('../../post-processing/generate-autoconsent-rules/verification');
 
 // Patterns and their accuracy are tested in autoconsent; these only check the wiring to @duckduckgo/autoconsent/heuristics.
 describe('detection', () => {
@@ -96,11 +100,11 @@ describe('detection', () => {
             const frame = fakeOpenAI(false);
             assert.strictEqual(await classifyFrameTextLLM(frame.openai, 'frame text'), false);
             assert.strictEqual(frame.requests[0].model, FRAME_LLM_MODEL);
-            assert.strictEqual(FRAME_LLM_MODEL, 'gpt-5.4-nano-2026-03-17');
+            assert.strictEqual(FRAME_LLM_MODEL, 'gpt-6-luna');
             assert.strictEqual(frame.requests[0].messages[0].content, FRAME_LLM_PROMPT);
             assert.strictEqual(frame.requests[0].messages[1].content, 'frame text');
             assert.strictEqual(frame.requests[0].temperature, 0);
-            assert.strictEqual(frame.requests[0].reasoning_effort, undefined);
+            assert.strictEqual(frame.requests[0].reasoning_effort, 'none');
         });
 
         it('sends long frame texts as an excerpt by default', async () => {
@@ -164,6 +168,55 @@ describe('detection', () => {
                 console.error = consoleError;
             }
             await assert.rejects(classifyPopupTextLLM(openai, 'text', { throwOnError: true }), /rate limited/);
+        });
+    });
+
+    describe('verifyButtonTexts', () => {
+        it('sends both button text lists to gpt-6-luna without reasoning', async () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-'));
+            const rejectButtonTextsFile = path.join(dir, 'reject.txt');
+            const otherButtonTextsFile = path.join(dir, 'other.txt');
+            fs.writeFileSync(rejectButtonTextsFile, 'Reject all\nAccept all');
+            fs.writeFileSync(otherButtonTextsFile, 'Settings\nDecline');
+            /** @type {any[]} */
+            const requests = [];
+            const openai = /** @type {any} */ ({
+                beta: {
+                    chat: {
+                        completions: {
+                            /** @param {any} request */
+                            parse: async (request) => {
+                                requests.push(request);
+                                return {
+                                    choices: [
+                                        {
+                                            message: {
+                                                parsed: { potentiallyIncorrectRejectButtons: [], potentiallyMissedRejectButtons: [] },
+                                            },
+                                        },
+                                    ],
+                                };
+                            },
+                        },
+                    },
+                },
+            });
+            const consoleLog = console.log;
+            console.log = () => {};
+            try {
+                await verifyButtonTexts({ openai, rejectButtonTextsFile, otherButtonTextsFile });
+            } finally {
+                console.log = consoleLog;
+                fs.rmSync(dir, { recursive: true });
+            }
+            assert.strictEqual(requests.length, 2);
+            assert.deepStrictEqual(
+                requests.map((r) => [r.model, r.reasoning_effort, r.messages[1].content]),
+                [
+                    ['gpt-6-luna', 'none', 'Reject all\nAccept all'],
+                    ['gpt-6-luna', 'none', 'Settings\nDecline'],
+                ],
+            );
         });
     });
 });
