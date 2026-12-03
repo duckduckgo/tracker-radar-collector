@@ -88,7 +88,8 @@ describe('detection', () => {
             assert.strictEqual(await classifyPopupTextLLM(popup.openai, '  popup text \n'), true);
             assert.strictEqual(popup.requests[1].messages[1].content, 'popup text');
             assert.strictEqual(popup.requests[0].model, POPUP_LLM_MODEL);
-            assert.strictEqual(POPUP_LLM_MODEL, 'gpt-4o-mini');
+            assert.strictEqual(POPUP_LLM_MODEL, 'gpt-6-luna');
+            assert.strictEqual(popup.requests[0].reasoning_effort, 'none');
             assert.strictEqual(popup.requests[0].messages[0].content, POPUP_LLM_PROMPT);
             assert.strictEqual(popup.requests[0].temperature, 0);
 
@@ -99,6 +100,7 @@ describe('detection', () => {
             assert.strictEqual(frame.requests[0].messages[0].content, FRAME_LLM_PROMPT);
             assert.strictEqual(frame.requests[0].messages[1].content, 'frame text');
             assert.strictEqual(frame.requests[0].temperature, 0);
+            assert.strictEqual(frame.requests[0].reasoning_effort, undefined);
         });
 
         it('sends long frame texts as an excerpt by default', async () => {

@@ -109,7 +109,12 @@ Examples of NON-cookie popup text:
 - "function rn(){return"EU"===tn()}var on={};return{require:o,getLookUpTable:c,getListOfCookiesForDeletion:a,getGDPRFlag:g,getGDPRConsent:f,getGDPRConsentString:l,isCouplingMode:s"
     `;
 
-const POPUP_LLM_MODEL = 'gpt-4o-mini';
+// gpt-6-luna is a reasoning model: reasoning is turned off for these short classifications (it would add cost and latency,
+// and the API only accepts temperature 0 with reasoning_effort 'none')
+const POPUP_LLM_MODEL = 'gpt-6-luna';
+const POPUP_LLM_REASONING_EFFORT = 'none';
+const BUTTON_LLM_MODEL = 'gpt-6-luna';
+const BUTTON_LLM_REASONING_EFFORT = 'none';
 const FRAME_LLM_MODEL = 'gpt-5.4-nano-2026-03-17';
 // temperature 0 makes repeated classifications of the same text more consistent
 const LLM_TEMPERATURE = 0;
@@ -155,6 +160,7 @@ const CookieConsentNoticeCategory = z.object({
  * @typedef {Object} LLMClassifierOptions
  * @property {string} [model] OpenAI model name
  * @property {string} [systemPrompt]
+ * @property {string} [reasoningEffort] reasoning_effort for reasoning models; omitted from the request when undefined
  * @property {number} [temperature] defaults to LLM_TEMPERATURE in the classifiers; omitted from the request when undefined (API default)
  * @property {boolean} [throwOnError] rethrow API errors instead of returning false
  * @property {boolean} [withCategory] ask the model for a CONSENT_CATEGORIES category before the answer
@@ -167,10 +173,16 @@ const CookieConsentNoticeCategory = z.object({
  * @param {Required<Pick<LLMClassifierOptions, 'model' | 'systemPrompt'>> & LLMClassifierOptions} options
  * @returns {Promise<boolean>}
  */
-async function checkLLM(openai, text, { model, systemPrompt, temperature, throwOnError = false, withCategory = false, onResult }) {
+async function checkLLM(
+    openai,
+    text,
+    { model, systemPrompt, reasoningEffort, temperature, throwOnError = false, withCategory = false, onResult },
+) {
     try {
         const completion = await openai.beta.chat.completions.parse({
             model,
+            // the installed SDK's types predate 'none', so pass the value through untyped
+            ...(reasoningEffort === undefined ? {} : { reasoning_effort: /** @type {any} */ (reasoningEffort) }),
             ...(temperature === undefined ? {} : { temperature }),
             messages: [
                 {
@@ -232,6 +244,7 @@ function classifyPopupTextLLM(openai, text, options = {}) {
     const { buttons, ...llmOptions } = options;
     return checkLLM(openai, popupLLMInput(text, buttons), {
         model: POPUP_LLM_MODEL,
+        reasoningEffort: POPUP_LLM_REASONING_EFFORT,
         systemPrompt: POPUP_LLM_PROMPT,
         temperature: LLM_TEMPERATURE,
         ...llmOptions,
@@ -335,7 +348,8 @@ Examples:
 
     try {
         const completion = await openai.beta.chat.completions.parse({
-            model: 'gpt-4o-mini',
+            model: BUTTON_LLM_MODEL,
+            reasoning_effort: /** @type {any} */ (BUTTON_LLM_REASONING_EFFORT),
             messages: [
                 { role: 'system', content: systemPrompt },
                 { role: 'user', content: `"${cleaned}"` },
@@ -429,6 +443,7 @@ async function classifyPopup(popup, openai) {
  */
 
 module.exports = {
+    BUTTON_LLM_MODEL,
     CONSENT_CATEGORIES,
     FRAME_LLM_EXCERPT,
     FRAME_LLM_MODEL,
@@ -436,6 +451,7 @@ module.exports = {
     LLM_TEMPERATURE,
     POPUP_LLM_MODEL,
     POPUP_LLM_PROMPT,
+    POPUP_LLM_REASONING_EFFORT,
     classifyButtons,
     classifyPopup,
     classifyFrameTextLLM,
