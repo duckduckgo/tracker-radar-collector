@@ -152,6 +152,16 @@ const CookieConsentNoticeCategory = z.object({
 });
 
 /**
+ * Replace lone UTF-16 surrogates with U+FFFD: the API rejects a request body that holds one. (String.prototype.toWellFormed
+ * is not in the configured TypeScript lib.)
+ * @param {string} str
+ * @returns {string}
+ */
+function toWellFormed(str) {
+    return str.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
+/**
  * @typedef {Object} LLMClassifierOptions
  * @property {string} [model] OpenAI model name
  * @property {string} [systemPrompt]
@@ -179,7 +189,8 @@ async function checkLLM(openai, text, { model, systemPrompt, temperature, throwO
                 },
                 {
                     role: 'user',
-                    content: text,
+                    // crawl texts can hold lone surrogates (e.g. cut mid-emoji)
+                    content: toWellFormed(text),
                 },
             ],
 
@@ -338,7 +349,7 @@ Examples:
             model: 'gpt-4o-mini',
             messages: [
                 { role: 'system', content: systemPrompt },
-                { role: 'user', content: `"${cleaned}"` },
+                { role: 'user', content: `"${toWellFormed(cleaned)}"` },
             ],
             response_format: zodResponseFormat(ButtonTextClassificationSchema, 'ButtonTextClassification'),
         });
