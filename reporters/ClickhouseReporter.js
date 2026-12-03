@@ -120,7 +120,11 @@ const TABLE_DEFINITIONS = [
         llmPopupDetected Nullable(Bool),
         regexPopupDetected Nullable(Bool),
         buttonCount UInt32,
-        potentialPopupCount UInt16
+        potentialPopupCount UInt16,
+        viewportWidth Nullable(UInt16),
+        viewportHeight Nullable(UInt16),
+        scrollX Nullable(Int32),
+        scrollY Nullable(Int32)
     ) ENGINE = ReplicatedMergeTree
     PRIMARY KEY(crawlId, pageId, frameId)`,
     `CREATE TABLE IF NOT EXISTS cookiePopupPopups ON CLUSTER 'ch-prod-cluster' (
@@ -132,7 +136,14 @@ const TABLE_DEFINITIONS = [
         text String CODEC(ZSTD(3)),
         llmMatch Nullable(Bool),
         regexMatch Nullable(Bool),
-        buttonCount UInt16
+        buttonCount UInt16,
+        source LowCardinality(Nullable(String)),
+        x Nullable(Int32),
+        y Nullable(Int32),
+        width Nullable(UInt32),
+        height Nullable(UInt32),
+        cssPosition LowCardinality(Nullable(String)),
+        hitPoints Array(Tuple(x UInt16, y UInt16))
     ) ENGINE = ReplicatedMergeTree
     PRIMARY KEY(crawlId, pageId, frameId, popupId)`,
     `CREATE TABLE IF NOT EXISTS cookiePopupButtons ON CLUSTER 'ch-prod-cluster' (
@@ -153,28 +164,28 @@ const TABLE_DEFINITIONS = [
 /** @type {string[]} */
 const SCRAPED_FRAMES_TABLES = ['cookiePopupFrames', 'cookiePopupPopups', 'cookiePopupButtons'];
 
-/** @type {readonly string[]} */
-const PERFORMANCE_MEASUREMENTS = [
-    'filterCMPs',
-    'detectHeuristics',
-    'heuristicDetector',
-    'findCmpSiteSpecific',
-    'findCmpGeneric',
-    'findCmpHeuristic',
-];
-
 /**
- * @param {number[] | undefined} values
- * @returns {{ sum: number, count: number }}
+ * One row per (frame, measurement) with the total and number of calls. Measurement names are taken from the
+ * entry itself (every array-valued key), since they change between autoconsent versions.
+ * @param {string} crawlId
+ * @param {string} pageId
+ * @param {import('../collectors/CookiePopupsCollector').AutoconsentPerformanceResult[]} performance
+ * @param {string} fallbackUrl used for entries without a frame url
  */
-function summarizeMeasurementArray(values) {
-    if (!Array.isArray(values) || values.length === 0) {
-        return { sum: 0, count: 0 };
-    }
-    return {
-        sum: values.reduce((total, value) => total + value, 0),
-        count: values.length,
-    };
+function performanceToRows(crawlId, pageId, performance, fallbackUrl) {
+    return performance.flatMap((entry) =>
+        Object.entries(entry)
+            .filter((/** @type {[string, unknown]} */ e) => Array.isArray(e[1]))
+            .map(([measurement, values]) => [
+                crawlId,
+                pageId,
+                entry.url || fallbackUrl,
+                entry.isMainFrame ? 1 : 0,
+                measurement,
+                /** @type {number[]} */ (values).reduce((total, value) => total + value, 0),
+                /** @type {number[]} */ (values).length,
+            ]),
+    );
 }
 
 /**
@@ -184,6 +195,18 @@ function santizeCallArgs(args) {
     // in some cases call args have been stringified, so unwrap that first.
     const argsArray = typeof args === 'string' ? JSON.parse(args) : args || [];
     return argsArray.map((/** @type {string} */ s) => s.replace(/'/g, ''));
+}
+
+/**
+ * Read ClickHouse credentials from the variables clickhouse-client uses. Without both, the client connects as the server's default user.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{username?: string, password?: string}}
+ */
+function clickhouseCredentials(env) {
+    if (!env.CLICKHOUSE_USER || !env.CLICKHOUSE_PASSWORD) {
+        return {};
+    }
+    return { username: env.CLICKHOUSE_USER, password: env.CLICKHOUSE_PASSWORD };
 }
 
 /**
@@ -241,6 +264,10 @@ function scrapedFramesToRows(crawlId, pageId, scrapedFrames) {
             frame.regexPopupDetected ?? null,
             frame.buttons.length,
             frame.potentialPopups.length,
+            frame.viewport?.width ?? null,
+            frame.viewport?.height ?? null,
+            frame.viewport?.scrollX ?? null,
+            frame.viewport?.scrollY ?? null,
         ]);
         frame.potentialPopups.forEach((popup, popupId) => {
             popups.push([
@@ -253,6 +280,14 @@ function scrapedFramesToRows(crawlId, pageId, scrapedFrames) {
                 popup.llmMatch ?? null,
                 popup.regexMatch ?? null,
                 popup.buttons.length,
+                popup.source ?? null,
+                popup.rect?.x ?? null,
+                popup.rect?.y ?? null,
+                popup.rect?.width ?? null,
+                popup.rect?.height ?? null,
+                popup.cssPosition ?? null,
+                // JSON input reads named tuples from objects, not arrays
+                (popup.hitPoints ?? []).map(([x, y]) => ({ x, y })),
             ]);
             mergeButtonLabels(popup).forEach(({ button, isReject }, buttonId) => {
                 buttons.push([
@@ -286,6 +321,7 @@ class ClickhouseReporter extends BaseReporter {
         this.client = createClient({
             url: `http://${CLICKHOUSE_SERVER}:8123`,
             database: DB,
+            ...clickhouseCredentials(process.env),
         });
         this.crawlId = `${new Date().toISOString()}-${os.hostname()}`;
         this.ready = Promise.all(TABLE_DEFINITIONS.map((stmt) => this.client.query({ query: stmt })));
@@ -442,19 +478,12 @@ class ClickhouseReporter extends BaseReporter {
                 ]);
                 this.queue.cmps = this.queue.cmps.concat(cmpRows);
 
-                const performanceRows = (data.data.cookiepopups.performance || []).flatMap((entry) =>
-                    PERFORMANCE_MEASUREMENTS.map((measurement) => {
-                        const { sum, count } = summarizeMeasurementArray(entry[measurement]);
-                        return [
-                            this.crawlId,
-                            pageId,
-                            entry.url || data.finalUrl || data.initialUrl,
-                            entry.isMainFrame ? 1 : 0,
-                            measurement,
-                            sum,
-                            count,
-                        ];
-                    }),
+                // older crawls predate performance logging
+                const performanceRows = performanceToRows(
+                    this.crawlId,
+                    pageId,
+                    data.data.cookiepopups.performance || [],
+                    data.finalUrl || data.initialUrl,
                 );
                 this.queue.autoconsentPerformance = this.queue.autoconsentPerformance.concat(performanceRows);
 
@@ -525,4 +554,6 @@ class ClickhouseReporter extends BaseReporter {
 
 module.exports = ClickhouseReporter;
 module.exports.scrapedFramesToRows = scrapedFramesToRows;
+module.exports.performanceToRows = performanceToRows;
+module.exports.clickhouseCredentials = clickhouseCredentials;
 module.exports.SCRAPED_FRAMES_TABLES = SCRAPED_FRAMES_TABLES;
