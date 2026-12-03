@@ -115,7 +115,8 @@ const POPUP_LLM_MODEL = 'gpt-6-luna';
 const POPUP_LLM_REASONING_EFFORT = 'none';
 const BUTTON_LLM_MODEL = 'gpt-6-luna';
 const BUTTON_LLM_REASONING_EFFORT = 'none';
-const FRAME_LLM_MODEL = 'gpt-5.4-nano-2026-03-17';
+const FRAME_LLM_MODEL = 'gpt-6-luna';
+const FRAME_LLM_REASONING_EFFORT = 'none';
 // temperature 0 makes repeated classifications of the same text more consistent
 const LLM_TEMPERATURE = 0;
 // frame texts longer than this go to the frame LLM as an excerpt (frameExcerpt), which keeps consent notices and drops
@@ -262,7 +263,13 @@ function classifyPopupTextLLM(openai, text, options = {}) {
 function classifyFrameTextLLM(openai, text, options = {}) {
     const { excerpt = FRAME_LLM_EXCERPT, ...llmOptions } = options;
     const input = excerpt ? frameExcerpt(text, excerpt) : text;
-    return checkLLM(openai, input, { model: FRAME_LLM_MODEL, systemPrompt: FRAME_LLM_PROMPT, temperature: LLM_TEMPERATURE, ...llmOptions });
+    return checkLLM(openai, input, {
+        model: FRAME_LLM_MODEL,
+        reasoningEffort: FRAME_LLM_REASONING_EFFORT,
+        systemPrompt: FRAME_LLM_PROMPT,
+        temperature: LLM_TEMPERATURE,
+        ...llmOptions,
+    });
 }
 
 /** @type {Map<string, ButtonClassification>} */
@@ -448,6 +455,7 @@ module.exports = {
     FRAME_LLM_EXCERPT,
     FRAME_LLM_MODEL,
     FRAME_LLM_PROMPT,
+    FRAME_LLM_REASONING_EFFORT,
     LLM_TEMPERATURE,
     POPUP_LLM_MODEL,
     POPUP_LLM_PROMPT,
