@@ -79,6 +79,19 @@ const KEYWORDS = new RegExp(
 );
 
 /**
+ * Moves a cut index back by one if it would split a UTF-16 surrogate pair (an emoji or other character outside the BMP),
+ * so the halves stay together. A lone surrogate in the LLM input makes the API reject the request body.
+ * @param {string} text
+ * @param {number} i
+ * @returns {number}
+ */
+function pairBoundary(text, i) {
+    const code = text.charCodeAt(i);
+    const prev = text.charCodeAt(i - 1);
+    return code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff ? i - 1 : i;
+}
+
+/**
  * Frame LLM input for a long page: the start and end of the text plus windows around consent keywords, merged in text
  * order and capped at about `maxChars`, with gaps marked "[...]". Consent notices usually sit at the start or the end of
  * the page text, or are found by their keywords; the rest of a long page only dilutes them. Texts within the cap are
@@ -121,7 +134,7 @@ function frameExcerpt(text, maxChars = DEFAULT_MAX_CHARS) {
             merged.push([...r]);
         }
     }
-    const parts = merged.map(([a, b]) => text.slice(a, b));
+    const parts = merged.map(([a, b]) => text.slice(pairBoundary(text, a), pairBoundary(text, b)));
     const gapBefore = merged[0][0] > 0 ? '[...]\n' : '';
     const gapAfter = merged[merged.length - 1][1] < text.length ? '\n[...]' : '';
     return gapBefore + parts.join('\n[...]\n') + gapAfter;

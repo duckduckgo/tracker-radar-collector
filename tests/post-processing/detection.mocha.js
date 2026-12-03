@@ -144,6 +144,22 @@ describe('detection', () => {
             assert.strictEqual(popupLLMInput('text', []), 'text');
         });
 
+        it('does not send lone surrogates, which the API rejects', async () => {
+            const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+            // the excerpt's head ends at character 810, between the two halves of the emoji
+            const text = `${'a'.repeat(809)}😀${'b '.repeat(3000)}`;
+            const excerpt = frameExcerpt(text);
+            assert.ok(text.length > 4500 && excerpt.length < text.length);
+            assert.ok(!lone.test(excerpt), 'excerpt splits a surrogate pair');
+            assert.ok(excerpt.startsWith('a'.repeat(809)));
+
+            const { openai, requests } = fakeOpenAI(true);
+            await classifyFrameTextLLM(openai, 'cut emoji \uD83D', { excerpt: 0 });
+            await classifyPopupTextLLM(openai, '\uDE00 We use cookies 😀');
+            assert.strictEqual(requests[0].messages[1].content, 'cut emoji �');
+            assert.strictEqual(requests[1].messages[1].content, '� We use cookies 😀');
+        });
+
         it('accepts model, prompt and temperature overrides', async () => {
             const { openai, requests } = fakeOpenAI(true);
             await classifyFrameTextLLM(openai, 'text', { model: 'other-model', systemPrompt: 'prompt', temperature: 0.5 });
