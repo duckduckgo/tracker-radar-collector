@@ -1,5 +1,6 @@
 const { zodResponseFormat } = require('openai/helpers/zod');
 const { z } = require('zod');
+const { verifierParams } = require('./llm-config');
 const fs = require('fs');
 
 /**
@@ -39,7 +40,7 @@ async function verifyButtonTexts({ openai, rejectButtonTextsFile, otherButtonTex
 
     try {
         const completionFalsePositive = await openai.beta.chat.completions.parse({
-            model: 'gpt-4.1-nano-2025-04-14',
+            ...verifierParams,
             messages: [
                 { role: 'system', content: systemPromptFalsePositive },
                 {
@@ -59,7 +60,7 @@ async function verifyButtonTexts({ openai, rejectButtonTextsFile, otherButtonTex
 
     try {
         const completionFalseNegative = await openai.beta.chat.completions.parse({
-            model: 'gpt-4.1-nano-2025-04-14',
+            ...verifierParams,
             messages: [
                 { role: 'system', content: systemPromptFalseNegative },
                 {

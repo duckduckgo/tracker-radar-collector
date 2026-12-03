@@ -1,5 +1,6 @@
 const { zodResponseFormat } = require('openai/helpers/zod');
 const { z } = require('zod');
+const { classifierParams } = require('./llm-config');
 const {
     checkHeuristicPatterns: matchHeuristicPatterns,
     classifyButtonTextRegex,
@@ -56,7 +57,7 @@ Examples of NON-cookie popup text:
 
     try {
         const completion = await openai.beta.chat.completions.parse({
-            model: 'gpt-4o-mini',
+            ...classifierParams,
             messages: [
                 {
                     role: 'system',
@@ -163,7 +164,7 @@ Examples:
 
     try {
         const completion = await openai.beta.chat.completions.parse({
-            model: 'gpt-4o-mini',
+            ...classifierParams,
             messages: [
                 { role: 'system', content: systemPrompt },
                 { role: 'user', content: `"${cleaned}"` },

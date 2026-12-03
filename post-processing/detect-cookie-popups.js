@@ -9,6 +9,7 @@ const { zodResponseFormat } = require('openai/helpers/zod');
 const asyncLib = require('async');
 const { checkHeuristicPatterns, classifyPopup, classifyButtons } = require('./generate-autoconsent-rules/detection');
 const { verifyButtonTexts } = require('./generate-autoconsent-rules/verification');
+const { classifierParams } = require('./generate-autoconsent-rules/llm-config');
 
 /**
  * @param {import('openai').OpenAI} openai
@@ -46,7 +47,7 @@ Examples of NON-cookie popup text:
 
     try {
         const completion = await openai.beta.chat.completions.parse({
-            model: 'gpt-4.1-nano-2025-04-14',
+            ...classifierParams,
             messages: [
                 {
                     role: 'system',
