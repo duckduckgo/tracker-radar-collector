@@ -12,7 +12,6 @@ const {
     classifyPopup,
     shouldClassifyFrame,
 } = require('./generate-autoconsent-rules/detection');
-const { verifyButtonTexts } = require('./generate-autoconsent-rules/verification');
 
 /**
  * @param {import('../collectors/CookiePopupsCollector.js').ScrapeScriptResult} frameContext
@@ -203,14 +202,6 @@ async function main() {
     const otherButtonTextsFile = path.join(crawlDir, '..', 'other-button-texts.txt');
     await fs.promises.writeFile(rejectButtonTextsFile, Array.from(rejectButtonTexts).join('\n'));
     await fs.promises.writeFile(otherButtonTextsFile, Array.from(otherButtonTexts).join('\n'));
-
-    console.log('Verifying button texts...');
-    const verificationResults = await verifyButtonTexts({
-        openai,
-        rejectButtonTextsFile,
-        otherButtonTextsFile,
-    });
-    await fs.promises.writeFile(path.join(crawlDir, '..', 'verification-results.json'), JSON.stringify(verificationResults, null, 2));
 
     console.log('Done');
     console.log(
