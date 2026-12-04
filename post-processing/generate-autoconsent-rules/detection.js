@@ -94,7 +94,13 @@ Note: If the provided text contains only code, it indicates the problem with dat
 
 The text is the whole visible text of a page or iframe, so the notice may appear anywhere, often as a separate block at the very end, after the footer. Consent dialogs that never say "cookie" count too, for example "[site] asks for your consent to use your personal data to: personalised advertising and content... Consent | Do not consent | Manage options" or "We and our partners store and/or access information on a device".
 
-A single cookie sentence inside the page footer, next to the copyright and legal links and without its own button, is not a cookie popup.
+A cookie notice counts even when it has no buttons: a notice saying that the site uses cookies and that using it means agreeing to them, with at most a link to read more or a close mark, standing on its own at the top of the page before the site's content, is a cookie popup. So is a US privacy notice that explains how the site shares personal data with partners and offers to opt out of its sale or sharing.
+
+A single cookie sentence inside the page footer, next to the copyright and legal links and without its own button, is not a cookie popup. Neither are privacy links in a footer or menu, such as a "Do Not Sell or Share My Personal Information" link or a cookie settings link.
+
+An age verification or adults-only notice is not a cookie popup, even when it also mentions cookies or says that entering the site accepts them.
+
+Consent platforms often keep a hidden template in the page, so its heading is in the text even when no notice is showing. Text that only names a consent platform or describes its preference center in general terms (for example a template title followed by a generic line about customizing privacy options), without the site's own notice about cookies or data use and without consent choices, is not a cookie popup.
 
 Examples of cookie popup text:
 - "This site uses cookies to improve your experience. By continuing to use our site, you agree to our cookie policy."
