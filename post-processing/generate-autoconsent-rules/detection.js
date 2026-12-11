@@ -117,9 +117,8 @@ Examples of NON-cookie popup text:
  * The classifiers use OpenAI's Decisions API (POST /v1/decisions): it answers predicate and choice questions about the
  * input with probabilities instead of generating text, and doesn't charge output tokens.
  * https://developers.openai.com/api/docs/guides/decisions
+ * gpt-6-luna is the only model the Decisions API supports.
  */
-const LLM_API = 'decisions';
-// gpt-6-luna is the only model the Decisions API supports
 const POPUP_LLM_MODEL = 'gpt-6-luna';
 const FRAME_LLM_MODEL = 'gpt-6-luna';
 const BUTTON_LLM_MODEL = 'gpt-6-luna';
@@ -161,59 +160,26 @@ const CONSENT_CATEGORIES = {
 };
 
 /**
- * @typedef {import('openai').OpenAI.Decision} Decision
- * @typedef {Decision['answers'][number]} DecisionAnswer
- * @typedef {import('openai').OpenAI.DecisionCreateParams['questions'][number]} DecisionQuestion
+ * Decisions API input: the system prompt goes first as a developer message with a cache breakpoint at its end, so calls
+ * that share it can reuse it from the prompt cache (once it is at least 1,024 tokens); the varying text follows.
+ * @param {string} systemPrompt
+ * @param {string} text
+ * @returns {import('openai').OpenAI.DecisionCreateParams['input']}
  */
-
-/**
- * One Decisions API call. The system prompt goes first as a developer message with a cache breakpoint at its end, so
- * calls that share it can reuse it from the prompt cache (once it is at least 1,024 tokens); the varying text follows.
- * @param {import('openai').OpenAI} openai
- * @param {{model: string, systemPrompt: string, text: string, questions: DecisionQuestion[], cacheKey: string}} request
- * @returns {Promise<Decision>}
- */
-function decide(openai, { model, systemPrompt, text, questions, cacheKey }) {
-    return openai.decisions.create({
-        model,
-        input: [
-            {
-                role: 'developer',
-                content: [{ type: 'input_text', text: systemPrompt, prompt_cache_breakpoint: { mode: 'explicit' } }],
-            },
-            { role: 'user', content: text },
-        ],
-        questions,
-        prompt_cache_key: cacheKey,
-    });
-}
-
-/**
- * The answer to the question with this name. A refusal comes back as null; a missing answer is an error.
- * @template {DecisionAnswer['type']} T
- * @param {Decision} decision
- * @param {string} name
- * @param {T} type
- * @returns {Extract<DecisionAnswer, {type: T}> | null}
- */
-function answerTo(decision, name, type) {
-    const answer = decision.answers?.find((a) => a.name === name);
-    if (!answer) {
-        throw new Error(`Decisions API returned no answer to ${name}`);
-    }
-    if (answer.type === 'refusal') {
-        return null;
-    }
-    if (answer.type !== type) {
-        throw new Error(`Decisions API answered ${name} with a ${answer.type}, not a ${type}`);
-    }
-    return /** @type {Extract<DecisionAnswer, {type: T}>} */ (answer);
+function decisionInput(systemPrompt, text) {
+    return [
+        {
+            role: 'developer',
+            content: [{ type: 'input_text', text: systemPrompt, prompt_cache_breakpoint: { mode: 'explicit' } }],
+        },
+        { role: 'user', content: text },
+    ];
 }
 
 /**
  * @typedef {Object} LLMResult
  * @property {boolean} isCookieConsentNotice
- * @property {number | null} probability the predicate's probability, null if the model refused (reported as false)
+ * @property {number | null} probability the predicate's probability, null if the model refused or the call failed
  * @property {string} [category] with `withCategory`: the most likely CONSENT_CATEGORIES category
  */
 
@@ -223,54 +189,55 @@ function answerTo(decision, name, type) {
  * @property {string} [systemPrompt] sent as the developer message
  * @property {string} [question] the predicate question's instructions
  * @property {number} [threshold] probability at or above which the answer is true, DECISION_THRESHOLD by default
- * @property {boolean} [throwOnError] rethrow API errors instead of returning false
+ * @property {boolean} [throwOnError] rethrow API errors instead of returning a negative result
  * @property {boolean} [withCategory] also ask for a CONSENT_CATEGORIES category
- * @property {(result: LLMResult) => void} [onResult] receives the answer
  */
 
 /**
  * @param {import('openai').OpenAI} openai
  * @param {string} text
  * @param {Required<Pick<LLMClassifierOptions, 'model' | 'systemPrompt' | 'question'>> & LLMClassifierOptions & {cacheKey: string}} options
- * @returns {Promise<boolean>}
+ * @returns {Promise<LLMResult>}
  */
 async function checkLLM(
     openai,
     text,
-    { model, systemPrompt, question, cacheKey, threshold = DECISION_THRESHOLD, throwOnError = false, withCategory = false, onResult },
+    { model, systemPrompt, question, cacheKey, threshold = DECISION_THRESHOLD, throwOnError = false, withCategory = false },
 ) {
+    /** @type {import('openai').OpenAI.DecisionCreateParams['questions']} */
+    const questions = [{ type: 'predicate', name: 'isCookieConsentNotice', instructions: question }];
+    if (withCategory) {
+        questions.push({
+            type: 'choice',
+            name: 'category',
+            instructions: CATEGORY_QUESTION,
+            choices: [...CONSENT_CATEGORIES.notice, ...CONSENT_CATEGORIES.other].map((value) => ({ value })),
+        });
+    }
     try {
-        /** @type {DecisionQuestion[]} */
-        const questions = [{ type: 'predicate', name: 'isCookieConsentNotice', instructions: question }];
-        if (withCategory) {
-            questions.push({
-                type: 'choice',
-                name: 'category',
-                instructions: CATEGORY_QUESTION,
-                choices: [...CONSENT_CATEGORIES.notice, ...CONSENT_CATEGORIES.other].map((value) => ({ value })),
-            });
-        }
-        const decision = await decide(openai, { model, systemPrompt, text, questions, cacheKey });
-        const probability = answerTo(decision, 'isCookieConsentNotice', 'predicate')?.probability ?? null;
+        const { answers } = await openai.decisions.create({
+            model,
+            input: decisionInput(systemPrompt, text),
+            questions,
+            prompt_cache_key: cacheKey,
+        });
+        // a refusal has no probability and counts as a negative answer
+        const predicate = answers.find((a) => a.name === 'isCookieConsentNotice');
+        const probability = predicate?.type === 'predicate' ? predicate.probability : null;
         /** @type {LLMResult} */
         const result = { isCookieConsentNotice: probability !== null && probability >= threshold, probability };
-        if (withCategory) {
-            const category = answerTo(decision, 'category', 'choice')?.choice;
-            // the choices are strings, so the answer is one
-            if (typeof category === 'string') {
-                result.category = category;
-            }
+        const category = answers.find((a) => a.name === 'category');
+        if (category?.type === 'choice' && typeof category.choice === 'string') {
+            result.category = category.choice;
         }
-        onResult?.(result);
-        return result.isCookieConsentNotice;
+        return result;
     } catch (error) {
         if (throwOnError) {
             throw error;
         }
         console.error('Error classifying candidate:', error);
     }
-
-    return false;
+    return { isCookieConsentNotice: false, probability: null };
 }
 
 const MAX_LLM_BUTTONS = 10;
@@ -296,7 +263,7 @@ function popupLLMInput(text, buttons) {
  * @param {import('openai').OpenAI} openai
  * @param {string} text
  * @param {LLMClassifierOptions & {buttons?: {text: string}[]}} [options] `buttons` appends the popup's button texts to the input
- * @returns {Promise<boolean>}
+ * @returns {Promise<LLMResult>}
  */
 function classifyPopupTextLLM(openai, text, options = {}) {
     const { buttons, ...llmOptions } = options;
@@ -315,7 +282,7 @@ function classifyPopupTextLLM(openai, text, options = {}) {
  * @param {string} text
  * @param {LLMClassifierOptions & {excerpt?: number}} [options] `excerpt` sends texts longer than that many characters as
  *   an excerpt (frameExcerpt); defaults to FRAME_LLM_EXCERPT, 0 sends the whole text
- * @returns {Promise<boolean>}
+ * @returns {Promise<LLMResult>}
  */
 function classifyFrameTextLLM(openai, text, options = {}) {
     const { excerpt = FRAME_LLM_EXCERPT, ...llmOptions } = options;
@@ -409,10 +376,9 @@ Examples:
     `;
 
     try {
-        const decision = await decide(openai, {
+        const { answers } = await openai.decisions.create({
             model: BUTTON_LLM_MODEL,
-            systemPrompt,
-            text: `"${cleaned}"`,
+            input: decisionInput(systemPrompt, `"${cleaned}"`),
             questions: [
                 {
                     type: 'choice',
@@ -421,10 +387,11 @@ Examples:
                     choices: BUTTON_CATEGORIES.map((value) => ({ value })),
                 },
             ],
-            cacheKey: 'cpm-button',
+            prompt_cache_key: 'cpm-button',
         });
-
-        const choice = answerTo(decision, 'classification', 'choice')?.choice;
+        // a refusal has no choice and counts as 'other'
+        const answer = answers.find((a) => a.name === 'classification');
+        const choice = answer?.type === 'choice' ? answer.choice : null;
         const classification = BUTTON_CATEGORIES.find((c) => c === choice) ?? 'other';
         buttonClassificationCache.set(cleaned, classification);
         return classification;
@@ -482,9 +449,11 @@ async function classifyPopup(popup, openai) {
     const popupText = popup.text?.trim();
     let regexMatch = false;
     let llmMatch = false;
+    /** @type {number | null} */
+    let llmProbability = null;
     if (popupText) {
         regexMatch = classifyPopupTextRegex(popupText);
-        llmMatch = await classifyPopupTextLLM(openai, popupText);
+        ({ isCookieConsentNotice: llmMatch, probability: llmProbability } = await classifyPopupTextLLM(openai, popupText));
     }
     // only label buttons if the popup is considered a cookie popup by regex or LLM
     const buttons = regexMatch || llmMatch ? await labelButtons(popup.buttons, openai) : popup.buttons;
@@ -492,6 +461,7 @@ async function classifyPopup(popup, openai) {
 
     return {
         llmMatch,
+        llmProbability,
         regexMatch,
         rejectButtons,
         otherButtons,
@@ -505,6 +475,7 @@ async function classifyPopup(popup, openai) {
 /**
  * @typedef {Object} PopupClassificationResult
  * @property {boolean} llmMatch
+ * @property {number | null} llmProbability the LLM's probability that this is a cookie popup, null without an answer
  * @property {boolean} regexMatch
  * @property {import('./types').ButtonData[]} rejectButtons
  * @property {import('./types').ButtonData[]} otherButtons
@@ -518,7 +489,6 @@ module.exports = {
     FRAME_LLM_MODEL,
     FRAME_LLM_PROMPT,
     FRAME_LLM_QUESTION,
-    LLM_API,
     POPUP_LLM_MODEL,
     POPUP_LLM_PROMPT,
     POPUP_LLM_QUESTION,

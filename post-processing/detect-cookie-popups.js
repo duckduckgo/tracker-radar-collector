@@ -67,7 +67,9 @@ async function classifyDocument(frameContext, openai) {
         if (frameContext.potentialPopups?.some((p) => p.llmMatch)) {
             llmPopupDetected = true;
         } else {
-            llmPopupDetected = await classifyFrameTextLLM(openai, frameContext.cleanedText);
+            const { isCookieConsentNotice, probability } = await classifyFrameTextLLM(openai, frameContext.cleanedText);
+            llmPopupDetected = isCookieConsentNotice;
+            frameContext.llmPopupProbability = probability;
         }
         regexPopupDetected = classifyFrameTextRegex(frameContext.cleanedText);
         const { rejectButtons, otherButtons } = classifyButtons(frameContext.buttons);

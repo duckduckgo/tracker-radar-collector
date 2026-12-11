@@ -14,6 +14,7 @@ const {
     classifyButtons,
     classifyFrameTextLLM,
     classifyFrameTextRegex,
+    classifyPopup,
     classifyPopupTextLLM,
     frameExcerpt,
     popupLLMInput,
@@ -104,8 +105,11 @@ describe('detection', () => {
 
         it('uses the production model, prompt and question by default', async () => {
             const popup = fakeOpenAI(0.9);
-            assert.strictEqual(await classifyPopupTextLLM(popup.openai, 'popup text'), true);
-            assert.strictEqual(await classifyPopupTextLLM(popup.openai, '  popup text \n'), true);
+            assert.deepStrictEqual(await classifyPopupTextLLM(popup.openai, 'popup text'), {
+                isCookieConsentNotice: true,
+                probability: 0.9,
+            });
+            assert.strictEqual((await classifyPopupTextLLM(popup.openai, '  popup text \n')).isCookieConsentNotice, true);
             assert.strictEqual(popup.requests.length, 2);
             const [request] = popup.requests;
             assert.strictEqual(request.model, POPUP_LLM_MODEL);
@@ -123,7 +127,10 @@ describe('detection', () => {
             assert.strictEqual('temperature' in request, false);
 
             const frame = fakeOpenAI(0.1);
-            assert.strictEqual(await classifyFrameTextLLM(frame.openai, 'frame text'), false);
+            assert.deepStrictEqual(await classifyFrameTextLLM(frame.openai, 'frame text'), {
+                isCookieConsentNotice: false,
+                probability: 0.1,
+            });
             assert.strictEqual(frame.requests[0].model, FRAME_LLM_MODEL);
             assert.strictEqual(FRAME_LLM_MODEL, 'gpt-6-luna');
             assert.strictEqual(frame.requests[0].input[0].content[0].text, FRAME_LLM_PROMPT);
@@ -134,9 +141,12 @@ describe('detection', () => {
 
         it('turns the probability into a boolean at the threshold', async () => {
             assert.strictEqual(DECISION_THRESHOLD, 0.5);
-            assert.strictEqual(await classifyPopupTextLLM(fakeOpenAI(0.5).openai, 'text'), true);
-            assert.strictEqual(await classifyPopupTextLLM(fakeOpenAI(0.49).openai, 'text'), false);
-            assert.strictEqual(await classifyPopupTextLLM(fakeOpenAI(0.3).openai, 'text', { threshold: 0.2 }), true);
+            assert.strictEqual((await classifyPopupTextLLM(fakeOpenAI(0.5).openai, 'text')).isCookieConsentNotice, true);
+            assert.strictEqual((await classifyPopupTextLLM(fakeOpenAI(0.49).openai, 'text')).isCookieConsentNotice, false);
+            assert.strictEqual(
+                (await classifyPopupTextLLM(fakeOpenAI(0.3).openai, 'text', { threshold: 0.2 })).isCookieConsentNotice,
+                true,
+            );
         });
 
         it('sends long frame texts as an excerpt by default', async () => {
@@ -154,11 +164,9 @@ describe('detection', () => {
             assert.strictEqual(frameExcerpt('short page'), 'short page');
         });
 
-        it('asks for a category with withCategory and reports the answer', async () => {
+        it('asks for a category with withCategory and returns the answer', async () => {
             const { openai, requests } = fakeOpenAI(0.8, 'age_gate');
-            /** @type {any[]} */
-            const results = [];
-            assert.strictEqual(await classifyFrameTextLLM(openai, 'text', { withCategory: true, onResult: (r) => results.push(r) }), true);
+            const result = await classifyFrameTextLLM(openai, 'text', { withCategory: true });
             assert.deepStrictEqual(
                 requests[0].questions.map((/** @type {any} */ q) => [q.type, q.name]),
                 [
@@ -167,17 +175,17 @@ describe('detection', () => {
                 ],
             );
             assert.ok(requests[0].questions[1].choices.some((/** @type {any} */ c) => c.value === 'age_gate'));
-            assert.deepStrictEqual(results, [{ isCookieConsentNotice: true, probability: 0.8, category: 'age_gate' }]);
+            assert.deepStrictEqual(result, { isCookieConsentNotice: true, probability: 0.8, category: 'age_gate' });
             await classifyPopupTextLLM(openai, 'text');
             assert.strictEqual(requests[1].questions.length, 1);
         });
 
         it('reports a refusal as false', async () => {
-            /** @type {any[]} */
-            const results = [];
             const { openai } = fakeOpenAI('refusal');
-            assert.strictEqual(await classifyPopupTextLLM(openai, 'text', { withCategory: true, onResult: (r) => results.push(r) }), false);
-            assert.deepStrictEqual(results, [{ isCookieConsentNotice: false, probability: null }]);
+            assert.deepStrictEqual(await classifyPopupTextLLM(openai, 'text', { withCategory: true }), {
+                isCookieConsentNotice: false,
+                probability: null,
+            });
         });
 
         it('appends the popup button texts when given', async () => {
@@ -198,16 +206,25 @@ describe('detection', () => {
             assert.strictEqual(requests[0].questions[0].instructions, 'question?');
         });
 
-        it('returns false on API errors unless throwOnError is set', async () => {
+        it('returns a negative result on API errors unless throwOnError is set', async () => {
             const { openai } = fakeOpenAI(new Error('rate limited'));
             const consoleError = console.error;
             console.error = () => {};
             try {
-                assert.strictEqual(await classifyPopupTextLLM(openai, 'text'), false);
+                assert.deepStrictEqual(await classifyPopupTextLLM(openai, 'text'), { isCookieConsentNotice: false, probability: null });
             } finally {
                 console.error = consoleError;
             }
             await assert.rejects(classifyPopupTextLLM(openai, 'text', { throwOnError: true }), /rate limited/);
+        });
+
+        it('stores the popup probability next to the match', async () => {
+            const { openai } = fakeOpenAI(0.2);
+            const result = await classifyPopup({ text: 'We use cookies.', selector: '#popup', buttons: [] }, openai);
+            assert.strictEqual(result.llmMatch, false);
+            assert.strictEqual(result.llmProbability, 0.2);
+            const empty = await classifyPopup({ text: ' ', selector: '#popup', buttons: [] }, openai);
+            assert.strictEqual(empty.llmProbability, null);
         });
 
         it('classifies button texts with a choice question and caches them', async () => {
