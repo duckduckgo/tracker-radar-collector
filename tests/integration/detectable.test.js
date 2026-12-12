@@ -1,7 +1,6 @@
 const assert = require('assert');
 
 const runCrawlers = require('../../crawlerConductor');
-const { createCollector } = require('../../helpers/collectorsList');
 
 async function main() {
     const errors = [];
@@ -12,7 +11,7 @@ async function main() {
     await runCrawlers({
         urls: ['https://privacy-test-pages.site/crawler/'],
         logFunction: () => {},
-        dataCollectors: [createCollector('requests')],
+        dataCollectors: ['requests'],
         numberOfCrawlers: 2,
         failureCallback: (url, error) => errors.push({ url, error: error.message }),
         dataCallback: (url, output) => data.push(output),

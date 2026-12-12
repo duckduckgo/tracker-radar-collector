@@ -4,7 +4,7 @@ const chalk = require('chalk');
 const asyncLib = require('async');
 const runCrawlers = require('../crawlerConductor');
 const { program } = require('commander');
-const { getCollectorIds, createCollector } = require('../helpers/collectorsList');
+const { getCollectorIds } = require('../helpers/collectorsList');
 const { getReporterIds, createReporter } = require('../helpers/reportersList');
 const { metadataFileExists, createMetadataFile } = require('./metadataFile');
 const crawlConfig = require('./crawlConfig');
@@ -35,6 +35,7 @@ program
     )
     .option('--chromium-version <version_number>', 'use custom version of chromium')
     .option('--selenium-hub <url>', 'selenium hub endpoint to request browsers from')
+    .option('-e, --executable-path <path>', 'path to browser executable')
     .parse(process.argv);
 
 /**
@@ -47,7 +48,7 @@ function createOutputPath(outputPath, url, fileType = 'json') {
 }
 
 /**
- * @param {Array<string|{url:string, dataCollectors?:BaseCollector[]}>} inputUrls
+ * @param {Array<string|{url:string, dataCollectors?:CollectorIdOrObj[]}>} inputUrls
  * @param {function} logFunction
  * @param {string} outputPath
  */
@@ -112,6 +113,7 @@ async function run({
     extraExecutionTimeMs,
     collectorFlags,
     seleniumHub,
+    executablePath,
 }) {
     const startTime = new Date();
 
@@ -200,6 +202,7 @@ async function run({
             extraExecutionTimeMs,
             collectorFlags,
             seleniumHub,
+            executablePath,
         });
         log(chalk.green('\n✅ Finished successfully.'));
     } catch (e) {
@@ -220,7 +223,11 @@ async function run({
         emulateMobile,
         proxyHost,
         regionCode,
-        dataCollectors: dataCollectors.map((c) => c.id()),
+        dataCollectors: dataCollectors.map((c) => {
+            if (typeof c === 'string') return c;
+
+            return c.id;
+        }),
         successes,
         failures,
         urls: inputUrls.length,
@@ -235,15 +242,9 @@ const collectorFlags = {
     shortTimeouts: false,
 };
 /**
- * @type {BaseCollector[]}
+ * @type {CollectorIdOrObj[]}
  */
-let dataCollectors = null;
-
-if (config.dataCollectors) {
-    dataCollectors = config.dataCollectors.map((id) => createCollector(id));
-} else {
-    dataCollectors = getCollectorIds().map((id) => createCollector(id));
-}
+const dataCollectors = config.dataCollectors || getCollectorIds();
 
 /**
  * @type {BaseReporter[]}
@@ -268,23 +269,8 @@ if (!config.urls || !config.output) {
         fs.mkdirSync(config.output);
     }
 
-    /**
-     * @type {Array<string|{url:string, dataCollectors:BaseCollector[]}>}
-     */
-    // @ts-ignore typescript doesn't understand that all string[] will be converted to BaseCollector[]
-    const urls = config.urls.map((item) => {
-        if (typeof item !== 'string' && item.dataCollectors) {
-            return {
-                url: item.url,
-                dataCollectors: item.dataCollectors.map((id) => createCollector(id)),
-            };
-        }
-
-        return item;
-    });
-
     run({
-        inputUrls: urls,
+        inputUrls: config.urls,
         outputPath: config.output,
         verbose: config.verbose,
         logPath: config.logPath,
@@ -302,25 +288,24 @@ if (!config.urls || !config.output) {
         extraExecutionTimeMs: config.extraExecutionTimeMs,
         collectorFlags,
         seleniumHub: config.seleniumHub,
+        executablePath: config.executablePath,
     });
 }
 
 /**
  * @typedef {import('../collectors/BaseCollector')} BaseCollector
- */
-
-/**
  * @typedef {import('../reporters/BaseReporter')} BaseReporter
+ * @typedef {import('../helpers/collectorsList').CollectorIdOrObj} CollectorIdOrObj
  */
 
 /**
  * @typedef {Object} RunOptions
- * @property {Array<string|{url:string, dataCollectors?:BaseCollector[]}>} inputUrls
+ * @property {Array<string|{url:string, dataCollectors?:CollectorIdOrObj[]}>} inputUrls
  * @property {string} outputPath
  * @property {boolean} verbose
  * @property {string} logPath
  * @property {number} numberOfCrawlers
- * @property {BaseCollector[]} dataCollectors
+ * @property {CollectorIdOrObj[]} dataCollectors
  * @property {BaseReporter[]} reporters
  * @property {boolean} forceOverwrite
  * @property {boolean} filterOutFirstParty

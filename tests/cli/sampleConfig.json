@@ -12,7 +12,7 @@
     "proxyConfig": "bla:bla:123",
     "regionCode": "PL",
     "chromiumVersion": "123456",
-    "dataCollectors": ["requests", "apis", "screenshots"],
+    "dataCollectors": ["requests", "apis", { "id": "screenshots", "settings": { "fullPage": true } }],
     "reporters": ["cli"],
     "urls": ["https://five.test", "six.test", { "url": "seven.test" }, { "url": "one.test", "dataCollectors": ["targets"] }]
 }

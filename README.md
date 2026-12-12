@@ -55,10 +55,10 @@ const {RequestCollector, CookieCollector, …} = require('tracker-radar-collecto
 ```js
 crawlerConductor({
     // required ↓
-    urls: ['https://example.com', {url: 'https://duck.com', dataCollectors: [new ScreenshotCollector()]}, …], // two formats available: first format will use default collectors set below, second format will use custom set of collectors for this one url
+    urls: ['https://example.com', {url: 'https://duck.com', dataCollectors: [ScreenshotCollector]}, …], // two formats available: first format will use default collectors set below, second format will use custom set of collectors for this one url
     dataCallback: (url, result) => {…},
     // optional ↓
-    dataCollectors: [new RequestCollector(), new CookieCollector()],
+    dataCollectors: [RequestCollector, CookieCollector, {id: 'screenshots', settings: { fullPage: true }}],
     failureCallback: (url, error) => {…},
     numberOfCrawlers: 12,// custom number of crawlers (there is a hard limit of 38 though)
     logFunction: (...msg) => {…},// custom logging function
@@ -78,7 +78,7 @@ crawlerConductor({
 // crawler will throw an exception if crawl fails
 const data = await crawler(new URL('https://example.com'), {
     // optional ↓
-    collectors: [new RequestCollector(), new CookieCollector(), …],
+    collectors: [new RequestCollector(), new CookieCollector(), new ScreenshotCollector({ fullPage: true })],
     log: (...msg) => {…},
     urlFilter: (url) => {…},// function that, for each request URL, decides if its data should be stored or not
     emulateMobile: false,
@@ -109,6 +109,24 @@ node ./post-processing/summary.js -i ./collected-data/ -o ./result.json
 
 ℹ️ Hint: When dealing with huge amounts of data you may need to increase nodejs's memory limit e.g. `node --max_old_space_size=4096`.
 
+## Configurable collectors
+
+*Note: This is only available for programmatic usage and specifying settings in a JSON file, not via CLI.*
+
+*Note: `crawlerConductor` also accepts collector classes (e.g. `ScreenshotCollector`). Passing collector instances still works but is deprecated: they are re-created for every crawl without constructor arguments, so use `{id, settings}` to configure them.*
+
+Some collectors can be configured via settings. In such case, instead of passing the collector name, you can pass
+an object with `id` and `settings` properties.
+
+Example:
+```json
+{ "id": "screenshots", "settings": { "fullPage": true } }
+```
+
+### `screenshots`
+
+`fullPage (boolean)` - capture the whole page, default false
+
 ## Creating new collectors
 
 Each collector needs to extend the `BaseCollector` and has to override following methods:
@@ -120,6 +138,7 @@ Each collector needs to extend the `BaseCollector` and has to override following
 
 Additionally, each collector can override following methods:
 
+- `constructor(settings)` which initializes the collector (optional)
 - `init(options)` which is called before the crawl begins
 - `addTarget(session, targetInfo)` which is called whenever new target is attached (main page, iframe, web worker etc.). Session is a Puppeteer CDPSession to the target.
 - `postLoad()` which is called after the page has loaded. This is the place for executing heavy page interactions (`extraExecutionTimeMs` is applied after this hook).
