@@ -49,7 +49,7 @@
     "async": "^3.2.6",
     "chalk": "^4.1.2",
     "commander": "^13.1.0",
-    "csv-parse": "^6.2.1",
+    "csv-parse": "^7.0.2",
     "csv-stringify": "^6.7.0",
     "openai": "7.60.0",
     "progress": "^2.0.3",
