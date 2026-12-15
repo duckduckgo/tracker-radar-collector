@@ -4,8 +4,8 @@ const chrome = require("selenium-webdriver/chrome");
 const {Connection} = require('puppeteer-core');
 
 // INTERNAL puppeteer classes
-const {ChromeLauncher} = require('puppeteer-core/lib/cjs/puppeteer/node/ChromeLauncher.js');
-const {NodeWebSocketTransport} = require('puppeteer-core/lib/cjs/puppeteer/node/NodeWebSocketTransport.js');
+const {ChromeLauncher} = require('puppeteer-core/internal/node/ChromeLauncher.js');
+const {NodeWebSocketTransport} = require('puppeteer-core/internal/node/NodeWebSocketTransport.js');
 
 const BaseBrowser = require("./BaseBrowser");
 
