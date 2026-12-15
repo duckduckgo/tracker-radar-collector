@@ -12,6 +12,7 @@
 /**
  * @typedef {import('../../collectors/CookiePopupsCollector').PopupData & {
  *  llmMatch: boolean;
+ *  llmProbability: number | null;
  *  regexMatch: boolean;
  *  rejectButtons: import('../../collectors/CookiePopupsCollector').ButtonData[];
  *  otherButtons: import('../../collectors/CookiePopupsCollector').ButtonData[];

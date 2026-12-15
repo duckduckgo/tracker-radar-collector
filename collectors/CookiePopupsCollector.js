@@ -634,6 +634,8 @@ class CookiePopupsCollector extends ContentScriptCollector {
  * @property {PopupData[]} potentialPopups
  * @property {number} [scrapeVersion] see SCRAPE_VERSION in CookiePopups/scrapeScript.js; absent in older crawls
  * @property {boolean} [llmPopupDetected]
+ * @property {number | null} [llmPopupProbability] the frame LLM's probability, when it ran (not when a popup in the frame
+ *   already matched); null without an answer
  * @property {boolean} [regexPopupDetected]
  * @property {ButtonData[]} [rejectButtons]
  * @property {ButtonData[]} [otherButtons]
@@ -665,6 +667,7 @@ class CookiePopupsCollector extends ContentScriptCollector {
  * @property {string} [cssPosition] 'fixed' or 'sticky' when the popup or an ancestor is, otherwise the popup's own position
  * @property {[number, number][]} [hitPoints] viewport points ([x, y] in CSS px) whose hit test reached the popup
  * @property {boolean} [llmMatch]
+ * @property {number | null} [llmProbability] the popup LLM's probability, null without an answer
  * @property {boolean} [regexMatch]
  * @property {ButtonData[]} [rejectButtons]
  * @property {ButtonData[]} [otherButtons]
