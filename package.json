@@ -53,7 +53,7 @@
     "csv-stringify": "^6.7.0",
     "openai": "7.60.0",
     "progress": "^2.0.3",
-    "puppeteer": "^24.7.1",
+    "puppeteer": "^26.0.0",
     "selenium-webdriver": "^4.54.0",
     "tldts": "^7.6.6"
   }
