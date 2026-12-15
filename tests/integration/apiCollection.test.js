@@ -1,13 +1,28 @@
 const { crawler, APICallCollector } = require('../../main.js');
 const assert = require('assert');
 const breakpoints = require('../../collectors/APICalls/breakpoints.js');
+const LocalChrome = require('../../browser/LocalChrome');
+const { downloadChrome } = require('../../helpers/chromiumDownload');
 
 async function main() {
     // we are testing all APIs that we are monitoring against our privacy test page for fingerprinting
 
+    // Chrome no longer falls back to software WebGL on machines without a GPU (such as CI runners),
+    // so opt in to SwiftShader, or the WebGL breakpoints are never hit.
+    const browser = new LocalChrome({
+        extraArgs: [
+            '--enable-unsafe-swiftshader',
+            ...(process.env.TRC_UNSAFE_DISABLE_SANDBOX ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
+        ],
+        headless: true,
+        executablePath: await downloadChrome(() => {}),
+    });
+    await browser.start();
+
     let apiData;
     try {
         apiData = await crawler(new URL('https://privacy-test-pages.site/privacy-protections/fingerprinting/'), {
+            browserConnection: await browser.getConnection(),
             collectors: [new APICallCollector()],
 
             // There's a bug in APICallCollector: it misses calls made before it's fully initialized. This delay is a workaround for it.
@@ -18,6 +33,8 @@ async function main() {
         });
     } catch (e) {
         assert(false, `Page load failed - ${e}`);
+    } finally {
+        await browser.close();
     }
 
     const apiCalls = apiData.data.apis.callStats['https://privacy-test-pages.site/privacy-protections/fingerprinting/helpers/tests.js'];
