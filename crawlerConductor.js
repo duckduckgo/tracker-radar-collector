@@ -6,6 +6,7 @@ const crawl = require('./crawler');
 const { createTimer } = require('./helpers/timer');
 const { downloadChrome } = require('./helpers/chromiumDownload');
 const notABot = require('./helpers/notABot');
+const { toCollectorInstance } = require('./helpers/collectorsList');
 
 const MAX_NUMBER_OF_RETRIES = 2;
 
@@ -45,8 +46,7 @@ async function crawlAndSaveData({
 
     const data = await crawl(url, {
         log: prefixedLog,
-        // @ts-ignore
-        collectors: dataCollectors.map((collector) => new collector.constructor()),
+        collectors: dataCollectors,
         filterOutFirstParty,
         emulateMobile,
         proxyHost,
@@ -78,9 +78,9 @@ module.exports = async (options) => {
     }
     log(chalk.cyan(`Number of crawlers: ${numberOfCrawlers}\n`));
 
-    // make sure the browser is downloaded before we start parallel tasks
-    let executablePath = null;
-    if (!options.seleniumHub) {
+    let executablePath = options.executablePath;
+    // make sure the browser is downloaded before we start parallel tasks if no path given and running locally
+    if (!executablePath && !options.seleniumHub) {
         executablePath = await downloadChrome(log, options.chromiumVersion);
     }
 
@@ -89,12 +89,14 @@ module.exports = async (options) => {
 
     await asyncLib.eachOfLimit(options.urls, numberOfCrawlers, (urlItem, idx, callback) => {
         const urlString = typeof urlItem === 'string' ? urlItem : urlItem.url;
-        let dataCollectors = options.dataCollectors;
+        let dataCollectors = options.dataCollectors || [];
 
         // there can be a different set of collectors for every item
         if (typeof urlItem !== 'string' && urlItem.dataCollectors) {
             dataCollectors = urlItem.dataCollectors;
         }
+
+        const collectorInstances = dataCollectors.map(toCollectorInstance);
 
         inProgress.add(urlString);
         log(chalk.cyan(`Processing entry #${Number(idx) + 1} (${urlString}).`));
@@ -102,7 +104,7 @@ module.exports = async (options) => {
 
         const crawlAndSaveDataOptions = {
             urlString,
-            dataCollectors,
+            dataCollectors: collectorInstances,
             log,
             filterOutFirstParty: options.filterOutFirstParty,
             dataCallback: options.dataCallback,
@@ -145,13 +147,13 @@ module.exports = async (options) => {
 };
 
 /**
- * @typedef {import('./collectors/BaseCollector')} BaseCollector
+ * @typedef {import('./helpers/collectorsList').CollectorDefinition} CollectorDefinition
  */
 
 /**
  * @typedef {Object} CrawlAndSaveDataOptions
  * @property {string} urlString
- * @property {BaseCollector[]} dataCollectors
+ * @property {import('./collectors/BaseCollector')[]} dataCollectors
  * @property {function(...any):void} log
  * @property {boolean} filterOutFirstParty
  * @property {function(URL, import('./crawler').CollectResult): void} dataCallback
@@ -167,9 +169,9 @@ module.exports = async (options) => {
 
 /**
  * @typedef {Object} CrawlerConductorOptions
- * @property {Array<string|{url:string,dataCollectors?:BaseCollector[]}>} urls
+ * @property {Array<string|{url:string,dataCollectors?:CollectorDefinition[]}>} urls
  * @property {function(URL, import('./crawler').CollectResult): void} dataCallback
- * @property {BaseCollector[]=} dataCollectors
+ * @property {CollectorDefinition[]=} dataCollectors
  * @property {function(string, Error): void=} failureCallback
  * @property {number=} numberOfCrawlers
  * @property {function=} logFunction
@@ -182,4 +184,5 @@ module.exports = async (options) => {
  * @property {number=} extraExecutionTimeMs
  * @property {import('./collectors/BaseCollector').CollectorFlags=} collectorFlags
  * @property {string=} seleniumHub
+ * @property {string=} executablePath
  */
