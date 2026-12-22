@@ -101,6 +101,11 @@ async function main() {
         'window.matchMedia("pointer")',
         // window.openDatabase() is removed in recent Chrome versions
         'window.openDatabase',
+        // these seem to have disappeared from the test site
+        'WebGLRenderingContext.prototype.getSupportedExtensions',
+        'WebGLRenderingContext.prototype.getParameter',
+        'WebGLRenderingContext.prototype.getShaderPrecisionFormat',
+        'WebGLRenderingContext.prototype.getContextAttributes',
     ];
 
     breakpoints.forEach((object) => {
