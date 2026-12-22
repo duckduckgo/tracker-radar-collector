@@ -160,6 +160,16 @@ const CONSENT_CATEGORIES = {
 };
 
 /**
+ * Replace lone UTF-16 surrogates with U+FFFD: the API rejects a request body that holds one. (String.prototype.toWellFormed
+ * is not in the configured TypeScript lib.)
+ * @param {string} str
+ * @returns {string}
+ */
+function toWellFormed(str) {
+    return str.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
+/**
  * Decisions API input: the system prompt goes first as a developer message with a cache breakpoint at its end, so calls
  * that share it can reuse it from the prompt cache (once it is at least 1,024 tokens); the varying text follows.
  * @param {string} systemPrompt
@@ -172,7 +182,8 @@ function decisionInput(systemPrompt, text) {
             role: 'developer',
             content: [{ type: 'input_text', text: systemPrompt, prompt_cache_breakpoint: { mode: 'explicit' } }],
         },
-        { role: 'user', content: text },
+        // crawl texts can hold lone surrogates (e.g. cut mid-emoji)
+        { role: 'user', content: toWellFormed(text) },
     ];
 }
 
