@@ -2,6 +2,7 @@ const APICallCollector = require('../../collectors/APICallCollector');
 const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
+const vm = require('vm');
 
 /** @type {import('devtools-protocol/types/protocol').Protocol.Debugger.PausedEvent} */
 const pausedEventExample = JSON.parse(fs.readFileSync(path.join(__dirname, './fixtures/debugger-paused.json'), 'utf8'));
@@ -22,6 +23,16 @@ describe('APICallCollector', () => {
     let commands;
 
     /**
+     * @type {Array<String>}
+     */
+    let expressions;
+
+    /**
+     * @type {Array<String>}
+     */
+    let conditions;
+
+    /**
      * @type {number}
      */
     let breakpointIdCnt;
@@ -30,12 +41,14 @@ describe('APICallCollector', () => {
         send: (/** @type {String} **/ command, /** @type {any} **/ params) => {
             commands.push(command);
             if (command === 'Runtime.evaluate') {
+                expressions.push(params.expression);
                 return Promise.resolve({
                     result: {
                         objectId: 1,
                     },
                 });
             } else if (command === 'Debugger.setBreakpointOnFunctionCall') {
+                conditions.push(params.condition);
                 if (params.condition.includes('Navigator.prototype.plugins')) {
                     return Promise.resolve({
                         breakpointId: '7:76',
@@ -56,6 +69,8 @@ describe('APICallCollector', () => {
     beforeEach(async () => {
         listeners = [];
         commands = [];
+        expressions = [];
+        conditions = [];
         breakpointIdCnt = 1;
         collector = new APICallCollector();
         // @ts-ignore no need to provide all params
@@ -180,5 +195,173 @@ describe('APICallCollector', () => {
             },
             savedCalls: [],
         });
+    });
+
+    it('should not set worker breakpoints on pages', () => {
+        assert(expressions.length > 100, 'Page breakpoints set');
+        const workerApis = /WorkerNavigator|WorkerGlobalScope|OffscreenCanvas|getPrototypeOf\(fonts\)/;
+        assert.deepStrictEqual(
+            expressions.filter((e) => workerApis.test(e)),
+            [],
+        );
+    });
+
+    it('should report calls through `window` on pages', () => {
+        assert(conditions.length > 100, 'Page breakpoints set');
+        // `window.` keeps this independent of the variables of the page
+        assert(conditions.every((c) => c.includes('window.registerAPICall(')));
+    });
+
+    it('should attribute blob: scripts on pages to the URL from the stack', () => {
+        recordCall('at blob:https://example.com/1234-1234:2:11', 'https://example.com/1234-1234');
+
+        assert.deepStrictEqual(collector.getData({ finalUrl: 'https://example.com/' }).callStats, {
+            'https://example.com/1234-1234': { 'Navigator.prototype.userAgent': 1 },
+        });
+    });
+
+    /**
+     * @param {string} frame top frame of the stack
+     * @param {string} url
+     */
+    function recordCall(frame, url) {
+        const bindingCalled = listeners.find((a) => a.name === 'Runtime.bindingCalled');
+        bindingCalled.callback({
+            name: 'registerAPICall',
+            payload: JSON.stringify({ description: 'Navigator.prototype.userAgent', stack: `Error\n    ${frame}`, url }),
+        });
+    }
+
+    describe('in workers', () => {
+        beforeEach(async () => {
+            listeners = [];
+            commands = [];
+            expressions = [];
+            // @ts-ignore no need to provide all params
+            collector.init({ log: () => {}, collectorFlags: { enableAsyncStacktraces: true } });
+            // @ts-ignore not a real CDP client
+            await collector.addTarget(fakeCDPClient, { type: 'worker', url: 'https://example.com/worker.js' });
+        });
+
+        it('should set everything up with a single command', () => {
+            assert.deepStrictEqual(commands, [
+                'Runtime.addBinding',
+                'Debugger.enable',
+                'Runtime.enable',
+                'Runtime.setAsyncCallStackDepth',
+                'Runtime.evaluate',
+            ]);
+        });
+
+        /**
+         * @returns {Object<string, string>} breakpoint conditions by function name
+         */
+        function getWorkerConditions() {
+            /** @type {Object<string, string>} */
+            const workerConditions = {};
+            // new contexts have the JS built-ins, but none of the web APIs
+            vm.runInNewContext(expressions[0], {
+                debug: (/** @type {function} */ fn, /** @type {string} */ condition) => {
+                    workerConditions[fn.name] = condition;
+                },
+                WorkerNavigator: class {
+                    get platform() {
+                        return '';
+                    }
+                },
+            });
+            return workerConditions;
+        }
+
+        it('should set all available breakpoints and never pause', () => {
+            const workerConditions = getWorkerConditions();
+            const names = ['get platform', 'getTime', 'getTimezoneOffset', 'resolvedOptions'];
+            assert.deepStrictEqual(Object.keys(workerConditions).sort(), names);
+            for (const condition of Object.values(workerConditions)) {
+                assert.strictEqual(vm.runInNewContext(condition), false, 'Does not pause when there is no URL in the stack');
+            }
+        });
+
+        it('should report calls without using `window`', () => {
+            assert(!expressions[0].includes('window.registerAPICall'));
+
+            const condition = getWorkerConditions()['get platform'];
+            assert(!condition.includes('window.'));
+
+            /** @type {string[]} */
+            const payloads = [];
+            const context = { registerAPICall: (/** @type {string} */ payload) => payloads.push(payload) };
+            vm.runInNewContext(condition, context, { filename: 'https://example.com/worker.js' });
+
+            const [{ description, url }] = payloads.map((p) => JSON.parse(p));
+            assert.strictEqual(description, 'Navigator.prototype.platform', 'Reported under the name of the original API');
+            assert.strictEqual(url, 'https://example.com/worker.js');
+        });
+
+        it('should attribute calls to worker files and imported scripts', () => {
+            const urls = [
+                'https://example.com/worker.js',
+                'https://cdn.example/lib.js?from=blob:https://example.com/1234-1234',
+                'https://cdn.example/lib.js?icon=(data:,https://example.com/',
+            ];
+            recordCall(`at ${urls[0]}:1:11`, urls[0]);
+            recordCall(`at eval (eval at init (${urls[1]}:1:38), <anonymous>:1:11)`, urls[1]);
+            recordCall(`at init (${urls[2]}:1:11)`, urls[2]);
+
+            const { callStats } = collector.getData({ finalUrl: 'https://example.com/' });
+            assert.deepStrictEqual(Object.keys(callStats), urls);
+        });
+
+        it('should attribute calls to an imported script when it is called by a blob: script', () => {
+            recordCall(
+                'at init (https://cdn.example/lib.js:1:11)\n    at blob:https://example.com/1234-1234:1:1',
+                'https://cdn.example/lib.js',
+            );
+
+            assert.deepStrictEqual(collector.getData({ finalUrl: 'https://example.com/' }).callStats, {
+                'https://cdn.example/lib.js': { 'Navigator.prototype.userAgent': 1 },
+            });
+        });
+
+        it('should ignore calls made by blob: and data: scripts', () => {
+            recordCall('at blob:https://example.com/1234-1234:2:11', 'https://example.com/1234-1234');
+            recordCall('at eval (eval at f (blob:https://example.com/1234-1234:1:24), <anonymous>:5:16)', 'https://example.com/1234-1234');
+            recordCall('at data:text/javascript,const a="https://example.com/api";f():1:35', 'https://example.com/api";f()');
+            recordCall('at f (data:text/javascript,const a="https://example.com/api":1:24)', 'https://example.com/api"');
+
+            assert.deepStrictEqual(collector.getData({ finalUrl: 'https://example.com/' }).callStats, {});
+        });
+
+        it('should not attribute calls made by blob: and data: scripts to an imported script that called them', () => {
+            recordCall(
+                'at f (data:text/javascript;base64,ZigpOw==:1:16)\n    at https://cdn.example/lib.js:1:1',
+                'https://cdn.example/lib.js',
+            );
+            recordCall('at f (blob:null/1234-1234:1:16)\n    at https://cdn.example/lib.js:1:1', 'https://cdn.example/lib.js');
+
+            assert.deepStrictEqual(collector.getData({ finalUrl: 'https://example.com/' }).callStats, {});
+        });
+
+        it('should report a failed setup', async () => {
+            const send = (/** @type {String} **/ command) =>
+                Promise.resolve(command === 'Runtime.evaluate' ? { exceptionDetails: { text: 'Uncaught ReferenceError' } } : {});
+
+            await assert.rejects(
+                // @ts-ignore not a real CDP client
+                collector.addTarget({ ...fakeCDPClient, send }, { type: 'worker', url: 'https://example.com/worker.js' }),
+                /Uncaught ReferenceError/,
+            );
+        });
+    });
+
+    it('should not track shared and service workers', async () => {
+        commands = [];
+
+        for (const type of ['shared_worker', 'service_worker']) {
+            // @ts-ignore not a real CDP client
+            await collector.addTarget(fakeCDPClient, { type, url: 'https://example.com/worker.js' });
+        }
+
+        assert(!commands.includes('Runtime.evaluate'), 'No breakpoints set');
     });
 });
