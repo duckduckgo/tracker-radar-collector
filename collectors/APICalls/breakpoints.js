@@ -1,5 +1,5 @@
 /**
- * @type {{global?: string, proto?: string, props: PropertyBreakpoint[], methods: MethodBreakpoint[]}[]}
+ * @type {{global?: string, proto?: string, workerOnly?: boolean, props: PropertyBreakpoint[], methods: MethodBreakpoint[]}[]}
  */
 const breakpoints = [
     {
@@ -620,6 +620,57 @@ const breakpoints = [
     //         {name: 'start'}
     //     ]
     // }
+    // Worker counterparts of the APIs above. They are reported under the names of the originals.
+    {
+        proto: 'WorkerNavigator',
+        workerOnly: true,
+        props: [
+            { name: 'appName', description: 'Navigator.prototype.appName' },
+            { name: 'appCodeName', description: 'Navigator.prototype.appCodeName' },
+            { name: 'appVersion', description: 'Navigator.prototype.appVersion' },
+            { name: 'language', description: 'Navigator.prototype.language' },
+            { name: 'languages', description: 'Navigator.prototype.languages' },
+            { name: 'userAgent', description: 'Navigator.prototype.userAgent' },
+            { name: 'platform', description: 'Navigator.prototype.platform' },
+            { name: 'hardwareConcurrency', description: 'Navigator.prototype.hardwareConcurrency' },
+            { name: 'mediaCapabilities', description: 'Navigator.prototype.mediaCapabilities' },
+            { name: 'deviceMemory', description: 'Navigator.prototype.deviceMemory' },
+            { name: 'connection', description: 'Navigator.prototype.connection' },
+            { name: 'onLine', description: 'Navigator.prototype.onLine' },
+            { name: 'permissions', description: 'Navigator.prototype.permissions' },
+            { name: 'product', description: 'Navigator.prototype.product' },
+            { name: 'storage', description: 'Navigator.prototype.storage' },
+        ],
+        methods: [],
+    },
+    {
+        proto: 'WorkerGlobalScope',
+        workerOnly: true,
+        props: [{ name: 'indexedDB', description: 'window.indexedDB' }],
+        methods: [],
+    },
+    {
+        global: 'Reflect.getPrototypeOf(fonts)',
+        workerOnly: true,
+        props: [],
+        methods: [{ name: 'check', description: 'document.fonts.check' }],
+    },
+    {
+        proto: 'OffscreenCanvas', // available on pages as well, but we don't track it there
+        workerOnly: true,
+        props: [],
+        methods: [{ name: 'convertToBlob', description: 'HTMLCanvasElement.prototype.toBlob' }],
+    },
+    {
+        proto: 'OffscreenCanvasRenderingContext2D',
+        workerOnly: true,
+        props: [],
+        methods: [
+            { name: 'measureText', description: 'CanvasRenderingContext2D.prototype.measureText' },
+            { name: 'getImageData', description: 'CanvasRenderingContext2D.prototype.getImageData' },
+            { name: 'isPointInPath', description: 'CanvasRenderingContext2D.prototype.isPointInPath' },
+        ],
+    },
 ];
 
 module.exports = breakpoints;

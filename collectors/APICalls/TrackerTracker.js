@@ -40,6 +40,18 @@ function getBreakpointScript(breakpoint, description, enableAsyncStacktraces) {
     return breakpointScript;
 }
 
+/**
+ * The first URL in the stack doesn't belong to the script that made the call if there is blob: or data: code before it. It can be a part
+ * of the address of that code (e.g. blob:https://example.com/1234-1234) or the script that called it.
+ *
+ * @param {{stack: string, url: string}} payload
+ * @returns {boolean}
+ */
+function isInlineScript({ stack, url }) {
+    const beforeUrl = String(stack).split(url)[0];
+    return /[\s(](blob|data):/.test(beforeUrl);
+}
+
 class TrackerTracker {
     /**
      * @param {function(string, object=): Promise<object>} sendCommand
@@ -73,6 +85,7 @@ class TrackerTracker {
          * @type {Map<string, SavedCall>}
          */
         this._pendingCalls = new Map();
+        this._isWorker = false;
     }
 
     /**
@@ -180,7 +193,8 @@ class TrackerTracker {
      * @param {import('devtools-protocol/types/protocol').Protocol.Runtime.ExecutionContextId} contextId
      */
     async setupContextTracking(contextId = undefined) {
-        const allBreakpointsSet = allBreakpoints.map(async ({ proto, global, props, methods }) => {
+        const pageBreakpoints = allBreakpoints.filter(({ workerOnly }) => !workerOnly);
+        const allBreakpointsSet = pageBreakpoints.map(async ({ proto, global, props, methods }) => {
             const obj = global || `${proto}.prototype`;
             const propPromises = props.map(async (prop) => {
                 const expression = `Reflect.getOwnPropertyDescriptor(${obj}, '${prop.name}').${prop.setter === true ? 'set' : 'get'}`;
@@ -200,6 +214,57 @@ class TrackerTracker {
         });
 
         await Promise.all(allBreakpointsSet);
+    }
+
+    /**
+     * Set all breakpoints in a worker with a single command, because the worker is on hold until we are done.
+     */
+    async setupWorkerTracking() {
+        this._isWorker = true;
+
+        /** @type {string[]} */
+        const scripts = []; // most breakpoints use the same script, only the description is different
+        /** @type {string[]} */
+        const statements = [];
+        const addBreakpoint = (
+            /** @type {string} */ expression,
+            /** @type {string} */ description,
+            /** @type {import('./breakpoints').Breakpoint} */ breakpoint,
+        ) => {
+            // Workers are never paused, so calls without a URL in the stack are not recorded there. They don't have a `window` either.
+            const script = getBreakpointScript(breakpoint, 'DESCRIPTION', false).replace(
+                'window.registerAPICall',
+                'globalThis.registerAPICall',
+            );
+            if (!scripts.includes(script)) {
+                scripts.push(script);
+            }
+            const condition = `scripts[${scripts.indexOf(script)}].replace('DESCRIPTION', ${JSON.stringify(description)})`;
+            // some APIs are unavailable in a worker
+            statements.push(`try { debug(${expression}, ${condition}); } catch {}`);
+            this._descToBreakpoint.set(description, { ...breakpoint, description });
+        };
+
+        for (const { proto, global, props, methods } of allBreakpoints) {
+            const obj = global || `${proto}.prototype`;
+            for (const prop of props) {
+                const expression = `Reflect.getOwnPropertyDescriptor(${obj}, '${prop.name}').${prop.setter === true ? 'set' : 'get'}`;
+                addBreakpoint(expression, prop.description || `${obj}.${prop.name}`, prop);
+            }
+            for (const method of methods) {
+                const expression = `Reflect.getOwnPropertyDescriptor(${obj}, '${method.name}').value`;
+                addBreakpoint(expression, method.description || `${obj}.${method.name}`, method);
+            }
+        }
+
+        // debug(function, condition) is a DevTools console command that works like Debugger.setBreakpointOnFunctionCall
+        const expression = `((debug, scripts) => { ${statements.join('\n')} })(debug, ${JSON.stringify(scripts)})`;
+        /** @type {{exceptionDetails?: import('devtools-protocol/types/protocol').Protocol.Runtime.ExceptionDetails}} */
+        const { exceptionDetails } = await this._send('Runtime.evaluate', { expression, includeCommandLineAPI: true, silent: true });
+
+        if (exceptionDetails) {
+            throw new Error(`Setting breakpoints in a worker failed: ${exceptionDetails.exception?.description || exceptionDetails.text}`);
+        }
     }
 
     /**
@@ -321,6 +386,10 @@ class TrackerTracker {
                     description: payload.description,
                 });
             }
+            return null;
+        }
+
+        if (this._isWorker && isInlineScript(payload)) {
             return null;
         }
 
