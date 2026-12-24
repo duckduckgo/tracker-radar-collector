@@ -40,7 +40,7 @@ async function main() {
         `${thirdPartyOrigin}/crawler/attribution/entrypoints/module.mjs`,
         `${thirdPartyOrigin}/crawler/attribution/entrypoints/deep-stack.js`,
         `${thirdPartyOrigin}/crawler/attribution/entrypoints/deep-async-stack.js`,
-        // `${firstPartyOrigin}/crawler/attribution/worker-source.js`, // capturing small dynamic contexts is currently flaky due to a race condition in the crawler https://app.asana.com/0/1118485203673454/1204338487583978/f
+        `${firstPartyOrigin}/crawler/attribution/worker-source.js`,
         // `${firstPartyOrigin}/crawler/attribution/sw-source.js`, // capturing small dynamic contexts is currently flaky due to a race condition in the crawler https://app.asana.com/0/1118485203673454/1204338487583978/f
         `${firstPartyOrigin}/crawler/attribution/entrypoints/1p-prototype-overload.js`,
         // `${thirdPartyOrigin}/crawler/attribution/entrypoints/reusing-1p-prototype.js`, // calls like this are currently attributed to the intermediate script, see https://app.asana.com/0/0/1204144855579740/f

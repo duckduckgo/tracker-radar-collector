@@ -47,6 +47,11 @@ class APICallCollector extends BaseCollector {
             this._log('TrackerTracker init failed.');
             throw e;
         }
+
+        if (targetInfo.type === 'worker') {
+            // We've missed the executionContextCreated event of the worker's only context, but its scripts are not running yet.
+            await trackerTracker.setupWorkerTracking();
+        }
     }
 
     /**
